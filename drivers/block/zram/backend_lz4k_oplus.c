@@ -50,8 +50,8 @@ static void lz4k_oplus_release_params(struct zcomp_params *params)
 const struct zcomp_ops backend_lz4k_oplus = {
 	.compress = lz4k_oplus_compress,
 	.decompress = lz4k_oplus_decompress,
-	.create_ctx = lz4k_oplus_create,
-	.destroy_ctx = lz4k_oplus_destroy,
+	.create_cctx = lz4k_oplus_create,
+	.destroy_cctx = lz4k_oplus_destroy,
 	.setup_params = lz4k_oplus_setup_params,
 	.release_params = lz4k_oplus_release_params,
 	.name = "lz4k_oplus",

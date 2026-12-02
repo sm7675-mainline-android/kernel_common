@@ -55,8 +55,8 @@ static void lz4kd_release_params(struct zcomp_params *params)
 const struct zcomp_ops backend_lz4kd = {
 	.compress = lz4kd_compress,
 	.decompress = lz4kd_decompress,
-	.create_ctx = lz4kd_create,
-	.destroy_ctx = lz4kd_destroy,
+	.create_cctx = lz4kd_create,
+	.destroy_cctx = lz4kd_destroy,
 	.setup_params = lz4kd_setup_params,
 	.release_params = lz4kd_release_params,
 	.name = "lz4kd",

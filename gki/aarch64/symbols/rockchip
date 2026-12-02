@@ -1553,3 +1553,1746 @@
   xa_find
   xa_find_after
   xa_load
+
+# required by act8865-regulator.ko
+  regulator_set_pull_down_regmap
+
+# required by adc-keys.ko
+  iio_get_channel_type
+  input_set_poll_interval
+  input_setup_polling
+
+# required by ahci.ko
+  pcim_iomap
+  pcim_pin_device
+  pcim_request_all_regions
+  pm_suspend_default_s2idle
+  sysfs_add_file_to_group
+  sysfs_remove_file_from_group
+
+# required by analogix_dp.ko
+  drm_atomic_get_old_connector_for_encoder
+
+# required by aspm_ext.ko
+  pci_find_ext_capability
+
+# required by bq25890_charger.ko
+  devm_regmap_field_bulk_alloc
+  power_supply_get_property_from_supplier
+
+# required by cdc-wdm.ko
+  cdc_parse_cdc_header
+  usb_poison_urb
+  usb_unpoison_urb
+
+# required by cdc_mbim.ko
+  cdc_ncm_bind_common
+  cdc_ncm_change_mtu
+  cdc_ncm_fill_tx_frame
+  cdc_ncm_rx_verify_ndp16
+  cdc_ncm_rx_verify_nth16
+  cdc_ncm_select_altsetting
+  cdc_ncm_unbind
+  in6_dev_finish_destroy
+  __ipv6_addr_type
+  ipv6_stub
+  usb_match_id
+  __vlan_find_dev_deep_rcu
+
+# required by cfg80211.ko
+  bpf_trace_run11
+  bpf_trace_run8
+  dev_change_net_namespace
+  __dev_get_by_index
+  dev_get_by_index
+  device_rename
+  faux_device_create
+  faux_device_destroy
+  genlmsg_multicast_allns
+  genlmsg_put
+  genl_register_family
+  genl_unregister_family
+  get_net_ns_by_fd
+  get_net_ns_by_pid
+  inet_csk_get_port
+  init_uts_ns
+  key_put
+  keyring_alloc
+  kobject_uevent_env
+  ktime_get_coarse_with_offset
+  memcmp
+  netlink_broadcast_filtered
+  netlink_register_notifier
+  netlink_unicast
+  netlink_unregister_notifier
+  net_ns_type_operations
+  nla_find
+  nla_memcpy
+  __nla_parse
+  nla_put
+  nla_put_64bit
+  nla_reserve
+  __nla_validate
+  __put_net
+  register_netdevice
+  register_pernet_device
+  request_firmware_nowait
+  rfkill_blocked
+  rfkill_resume_polling
+  __sock_create
+  sock_release
+  unregister_netdevice_queue
+  unregister_pernet_device
+  verify_pkcs7_signature
+  wireless_nlevent_flush
+
+# required by chipone-ts.ko
+  gpio_request_one
+  kstrtou16
+  __seq_puts
+  vprintk
+
+# required by clk-link.ko
+  pm_clk_add
+
+# required by clk-out.ko
+  __clk_hw_register_gate
+  of_clk_parent_fill
+
+# required by clk-pwm.ko
+  pwm_get_state_hw
+
+# required by clk-rk3576.ko
+  syscon_regmap_lookup_by_compatible
+
+# required by clk-rockchip-regmap.ko
+  clk_hw_get_num_parents
+  clk_hw_get_parent_by_index
+  divider_recalc_rate
+  divider_round_rate_parent
+
+# required by clk-rockchip.ko
+  clk_divider_ops
+  clk_divider_ro_ops
+  clk_fixed_factor_ops
+  clk_fractional_divider_general_approximation
+  clk_fractional_divider_ops
+  clk_hw_register
+  clk_hw_register_composite
+  clk_hw_round_rate
+  clk_hw_unregister
+  clk_hw_unregister_composite
+  clk_mux_ops
+  clk_mux_ro_ops
+  clk_register_divider_table
+  clk_register_fixed_factor
+  clk_register_gate
+  clk_register_mux_table
+  devm_pm_clk_create
+  pm_clk_remove_clk
+  regmap_test_bits
+  reset_controller_register
+
+# required by clk-scmi.ko
+  clk_hw_set_rate_range
+  of_clk_hw_onecell_get
+  scmi_driver_register
+  scmi_driver_unregister
+
+# required by cm3218.ko
+  i2c_smbus_write_word_data
+
+# required by cpufreq-dt.ko
+  cpufreq_boost_set_sw
+  cpufreq_generic_frequency_table_verify
+  cpufreq_generic_get
+  cpufreq_register_driver
+  cpufreq_unregister_driver
+  dev_pm_opp_free_cpufreq_table
+  dev_pm_opp_get_max_transition_latency
+  dev_pm_opp_get_sharing_cpus
+  dev_pm_opp_get_suspend_opp_freq
+  dev_pm_opp_init_cpufreq_table
+  dev_pm_opp_of_cpumask_add_table
+  dev_pm_opp_of_cpumask_remove_table
+  dev_pm_opp_of_register_em
+  dev_pm_opp_set_sharing_cpus
+
+# required by cpufreq_ondemand.ko
+  cpufreq_cpu_get_raw
+  cpufreq_dbs_governor_exit
+  cpufreq_dbs_governor_init
+  cpufreq_dbs_governor_limits
+  cpufreq_dbs_governor_start
+  cpufreq_dbs_governor_stop
+  cpufreq_table_index_unsorted
+  dbs_update
+  get_cpu_idle_time_us
+  gov_update_cpu_data
+  sampling_rate_store
+
+# required by cqhci.ko
+  devm_blk_crypto_profile_init
+  mmc_cqe_request_done
+  mmc_hw_reset
+
+# required by display-connector.ko
+  drm_bridge_put
+  drm_probe_ddc
+
+# required by dm9601.ko
+  mii_link_ok
+
+# required by drm_display_helper.ko
+  cec_s_conn_info
+  cec_transmit_done_ts
+  _copy_from_iter
+  _copy_to_iter
+  drm_atomic_get_new_private_obj_state
+  drm_atomic_get_old_private_obj_state
+  drm_atomic_get_private_obj_state
+  __drm_atomic_helper_private_obj_duplicate_state
+  drm_atomic_private_obj_fini
+  drm_atomic_private_obj_init
+  drm_bridge_hpd_disable
+  drm_bridge_hpd_enable
+  drm_bridge_is_panel
+  drm_connector_cec_phys_addr_invalidate
+  drm_connector_cec_phys_addr_set
+  drm_connector_dynamic_register
+  __drm_crtc_commit_free
+  drm_crtc_commit_wait
+  drm_crtc_wait_one_vblank
+  drm_display_mode_from_cea_vic
+  drm_edid_dup
+  drm_edid_duplicate
+  drm_edid_get_monitor_name
+  drm_edid_read
+  drm_hdmi_connector_get_output_format_name
+  drm_kms_helper_connector_hotplug_event
+  drmm_connector_hdmi_init
+  drmm_connector_init
+  drmm_kmalloc
+  drm_panel_bridge_set_orientation
+  __drm_printfn_dbg
+  drm_sysfs_connector_property_event
+  fixed_size_llseek
+  guid_gen
+  guid_null
+  hdmi_drm_infoframe_init
+  hdmi_spd_infoframe_init
+  init_wait_var_entry
+  iov_iter_revert
+  __var_waitqueue
+  wake_up_var
+
+# required by drm_dma_helper.ko
+  dma_mmap_pages
+  drm_atomic_helper_damage_iter_init
+  drm_atomic_helper_damage_iter_next
+  drm_format_info_block_height
+  drm_format_info_block_width
+  drm_gem_create_mmap_offset
+  drm_gem_fb_get_obj
+  drm_gem_private_object_init
+
+# required by drm_dp_aux_bus.ko
+  device_for_each_child_reverse
+  dev_pm_domain_attach
+  of_device_modalias
+  of_device_uevent_modalias
+
+# required by dw-dp.ko
+  __drm_atomic_helper_bridge_duplicate_state
+
+# required by dw-hdmi-qp-hdcp.ko
+  device_add_groups
+  device_remove_groups
+
+# required by dw-hdmi-qp.ko
+  hdmi_avi_infoframe_pack_only
+
+# required by dw-hdmi.ko
+  drm_connector_attach_hdr_output_metadata_property
+  drm_connector_attach_max_bpc_property
+
+# required by dw-mipi-dsi2.ko
+  devm_drm_of_get_bridge
+  mipi_dsi_packet_format_is_short
+
+# required by dw_mmc-rockchip.ko
+  clk_get_phase
+
+# required by dw_mmc.ko
+  debugfs_create_u32
+  debugfs_create_x64
+  devm_mmc_alloc_host
+  mmc_add_host
+  mmc_detect_change
+  mmc_gpio_get_cd
+  mmc_gpio_get_ro
+  mmc_host_can_gpio_cd
+  mmc_regulator_get_supply
+  mmc_regulator_set_ocr
+  mmc_regulator_set_vqmmc
+  mmc_remove_host
+  mmc_request_done
+  sdio_signal_irq
+  system_bh_wq
+
+# required by dw_wdt.ko
+  watchdog_init_timeout
+  watchdog_register_device
+  watchdog_set_restart_priority
+  watchdog_unregister_device
+
+# required by dwc2.ko
+  __bitmap_clear
+  bitmap_find_next_zero_area_off
+  of_usb_update_otg_caps
+  pci_match_id
+  phy_reset
+  usb_add_gadget_udc
+  usb_del_gadget_udc
+  usb_ep_set_maxpacket_limit
+  usb_gadget_giveback_request
+  usb_gadget_map_request
+  usb_gadget_set_state
+  usb_gadget_unmap_request
+  usb_get_dr_mode
+  usb_get_role_switch_default_mode
+  usb_hcd_map_urb_for_dma
+  usb_hcd_unmap_urb_for_dma
+  usb_hub_clear_tt_buffer
+  usb_phy_set_charger_current
+  usb_role_switch_get_role
+  usb_speed_string
+  usb_wakeup_enabled_descendants
+
+# required by dwmac-rockchip.ko
+  csum_tcpudp_nofold
+  reset_control_put
+
+# required by dwmac-sun55i.ko
+  devm_regulator_get_enable_optional
+
+# required by fan53555.ko
+  i2c_get_match_data
+
+# required by fiq_debugger.ko
+  kernel_restart
+  register_console
+  __tty_alloc_driver
+  tty_driver_kref_put
+  tty_flip_buffer_push
+  __tty_insert_flip_string_flags
+  tty_port_close
+  tty_port_init
+  tty_port_open
+  tty_port_register_device
+  tty_port_tty_wakeup
+  tty_register_driver
+  tty_std_termios
+
+# required by fusb302.ko
+  extcon_get_extcon_dev
+  fwnode_create_software_node
+  sched_set_fifo
+
+# required by gpio-rockchip.ko
+  gpiochip_add_data_with_key
+  gpiochip_relres_irq
+  gpiochip_remove
+  gpiochip_reqres_irq
+  handle_edge_irq
+  __irq_alloc_domain_generic_chips
+  irq_force_affinity
+  irq_gc_ack_set_bit
+  irq_gc_mask_clr_bit
+  irq_gc_mask_set_bit
+  irq_gc_set_wake
+  irq_generic_chip_ops
+  irq_get_domain_generic_chip
+  of_cpu_node_to_id
+  of_pinctrl_get
+
+# required by hid-alps.ko
+  input_alloc_absinfo
+
+# required by hid-holtek-kbd.ko
+  usb_ifnum_to_if
+
+# required by hid-lenovo.ko
+  led_classdev_register_ext
+  led_classdev_unregister
+
+# required by hid-steelseries.ko
+  power_supply_powers
+  usb_set_wireless_status
+
+# required by hid-thrustmaster.ko
+  usb_check_int_endpoints
+  usb_interrupt_msg
+  usb_kill_urb
+
+# required by himax_mmi.ko
+  gpio_request
+  strnstr
+  sysfs_create_bin_file
+  sysfs_remove_bin_file
+
+# required by hynitron_touch.ko
+  regulator_count_voltages
+
+# required by i2c-algo-bit.ko
+  yield
+
+# required by i2c-dev.ko
+  bus_register_notifier
+  bus_unregister_notifier
+  device_for_each_child
+  i2c_for_each_dev
+  i2c_verify_client
+
+# required by i2c-hid.ko
+  drm_is_panel_follower
+  drm_panel_add_follower
+  drm_panel_remove_follower
+  hid_add_device
+  hid_allocate_device
+  hid_destroy_device
+  hid_driver_reset_resume
+  hid_driver_suspend
+  hid_parse_report
+  hid_safe_input_report
+
+# required by i2c-mux.ko
+  __i2c_transfer
+  rt_mutex_lock
+  rt_mutex_trylock
+  rt_mutex_unlock
+
+# required by i2c-rk3x.ko
+  i2c_parse_fw_timings
+  i2c_put_dma_safe_msg_buf
+  unregister_restart_handler
+
+# required by industrialio-buffer-cb.ko
+  iio_channel_get_all
+  iio_channel_release_all
+  iio_update_buffers
+
+# required by industrialio-triggered-buffer.ko
+  iio_alloc_pollfunc
+  iio_dealloc_pollfunc
+
+# required by io-domain.ko
+  _dev_crit
+
+# required by kalmia.ko
+  usb_bulk_msg
+  usb_check_bulk_endpoints
+
+# required by kfifo_buf.ko
+  __kfifo_from_user
+  __kfifo_to_user
+
+# required by leds-gpio.ko
+  devm_pinctrl_put
+  gpiod_toggle_active_low
+  led_init_default_state_get
+
+# required by leds-rgb13h.ko
+  led_classdev_flash_register_ext
+  led_classdev_flash_unregister
+
+# required by ledtrig-heartbeat.ko
+  avenrun
+  timer_shutdown_sync
+
+# required by libahci.ko
+  __printk_ratelimit
+
+# required by libahci_platform.ko
+  of_platform_device_create
+  reset_control_rearm
+
+# required by libata.ko
+  async_schedule_node
+  async_synchronize_cookie
+  attribute_container_register
+  attribute_container_unregister
+  autoremove_wake_function
+  blk_abort_request
+  cancel_work
+  device_link_remove
+  glob_match
+  pci_bus_type
+  prepare_to_wait
+  __scsi_add_device
+  scsi_add_host_with_dma
+  scsi_build_sense
+  scsi_build_sense_buffer
+  scsi_change_queue_depth
+  scsi_check_sense
+  scsi_device_set_state
+  scsi_done
+  scsi_eh_finish_cmd
+  scsi_eh_flush_done_q
+  scsi_execute_cmd
+  __scsi_format_command
+  scsi_host_alloc
+  scsi_host_put
+  scsi_remove_device
+  scsi_remove_host
+  scsi_rescan_device
+  scsi_resume_device
+  scsi_schedule_eh
+  scsi_sense_desc_find
+  scsi_set_sense_field_pointer
+  scsi_set_sense_information
+  sdev_evt_send_simple
+  system_entering_hibernation
+  trace_seq_printf
+  trace_seq_putc
+  transport_add_device
+  transport_class_register
+  transport_class_unregister
+  transport_configure_device
+  transport_destroy_device
+  transport_remove_device
+  transport_setup_device
+
+# required by mac80211.ko
+  alloc_netdev_mqs
+  __bitmap_subset
+  crc32_be
+  dev_alloc_name
+  __dev_queue_xmit
+  drop_reasons_register_subsys
+  drop_reasons_unregister_subsys
+  ether_setup
+  get_random_u16
+  __hw_addr_init
+  __hw_addr_sync
+  __hw_addr_unsync
+  kernel_param_lock
+  kernel_param_unlock
+  kfree_skb_list_reason
+  ktime_get_seconds
+  kunit_hooks
+  kunit_running
+  netdev_set_default_ethtool_ops
+  netif_receive_skb
+  netif_receive_skb_list
+  ___pskb_trim
+  rcu_barrier
+  register_inet6addr_notifier
+  register_inetaddr_notifier
+  rhashtable_free_and_destroy
+  rhashtable_insert_slow
+  rhltable_init_noprof
+  __rht_bucket_nested
+  rht_bucket_nested
+  rht_bucket_nested_insert
+  round_jiffies
+  round_jiffies_up
+  skb_clone_sk
+  skb_complete_wifi_ack
+  skb_copy
+  skb_csum_hwoffload_help
+  skb_dequeue
+  skb_ensure_writable
+  __skb_get_hash_net
+  __skb_gso_segment
+  skb_queue_head
+  skb_queue_purge_reason
+  unregister_inet6addr_notifier
+  unregister_inetaddr_notifier
+
+# required by magicsched.ko
+  android_rvh_probe_register
+  available_idle_cpu
+  __cpu_active_mask
+  cpu_scale
+  find_task_by_vpid
+  find_vpid
+  get_task_pid
+  kobj_sysfs_ops
+  on_each_cpu_cond_mask
+  pid_vnr
+  _printk_deferred
+  raw_spin_rq_lock_nested
+  raw_spin_rq_unlock
+  resched_curr
+  root_task_group
+  runqueues
+  __sched_proxy_exec
+  __scx_enabled
+  sysfs_create_groups
+  sysfs_remove_groups
+  __traceiter_android_rvh_check_preempt_wakeup_fair
+  __traceiter_android_rvh_replace_next_task_fair
+  __traceiter_android_rvh_schedule
+  __traceiter_android_rvh_select_task_rq_fair
+  __traceiter_android_rvh_setscheduler
+  __traceiter_android_rvh_setscheduler_prio
+  __traceiter_android_rvh_set_task_comm
+  __traceiter_android_rvh_tick_entry
+  __traceiter_android_rvh_uclamp_eff_get
+  __traceiter_android_vh_free_task
+  __tracepoint_android_rvh_check_preempt_wakeup_fair
+  __tracepoint_android_rvh_replace_next_task_fair
+  __tracepoint_android_rvh_schedule
+  __tracepoint_android_rvh_select_task_rq_fair
+  __tracepoint_android_rvh_setscheduler
+  __tracepoint_android_rvh_setscheduler_prio
+  __tracepoint_android_rvh_set_task_comm
+  __tracepoint_android_rvh_tick_entry
+  __tracepoint_android_rvh_uclamp_eff_get
+  __tracepoint_android_vh_free_task
+  tracepoint_probe_register
+  update_rq_clock
+  __xa_erase
+  __xa_insert
+
+# required by mdio-mux.ko
+  of_mdio_find_bus
+
+# required by nvmem-rockchip-otp.ko
+  devm_hwspin_lock_request_specific
+  __hwspin_lock_timeout
+  __hwspin_unlock
+  of_hwspin_lock_get_id
+
+# required by ohci-hcd.ko
+  gen_pool_dma_alloc_align
+  usb_hc_died
+  usb_hcd_poll_rh_status
+  usb_hcds_loaded
+  usb_root_hub_lost_power
+
+# required by ohci-platform.ko
+  usb_hcd_platform_shutdown
+
+# required by optee.ko
+  __arm_smccc_hvc
+  bus_for_each_dev
+  devm_memremap
+  devm_memunmap
+  disable_percpu_irq
+  enable_percpu_irq
+  free_percpu_irq
+  irq_check_status_bit
+  mas_find
+  memremap
+  memunmap
+  pfn_is_map_memory
+  __request_percpu_irq
+  wait_for_completion_killable
+
+# required by panel-edp.ko
+  drm_edid_get_panel_id
+  drm_edid_match
+  drm_edid_read_base_block
+
+# required by panel-simple.ko
+  drm_bus_flags_from_videomode
+  drm_of_lvds_get_data_mapping
+  mipi_dsi_bus_type
+  mipi_dsi_compression_mode
+  mipi_dsi_dcs_get_display_brightness
+  mipi_dsi_dcs_set_display_brightness
+  mipi_dsi_dcs_write_buffer
+  mipi_dsi_driver_register_full
+  mipi_dsi_driver_unregister
+  mipi_dsi_generic_write
+  mipi_dsi_picture_parameter_set
+  platform_bus_type
+
+# required by pcie-dw-rockchip.ko
+  debugfs_create_devm_seqfile
+  device_release_driver
+  dw_pcie_find_capability
+  dw_pcie_find_ext_capability
+  dw_pcie_host_init
+  dw_pcie_link_up
+  dw_pcie_read
+  dw_pcie_read_dbi
+  dw_pcie_setup_rc
+  dw_pcie_write
+  dw_pcie_write_dbi
+  dw_pcie_write_dbi2
+  of_pci_get_slot_power_limit
+  pcie_capability_clear_and_set_word_locked
+  pci_walk_bus
+  phy_calibrate
+  phy_validate
+
+# required by pcie-rkep.ko
+  pcie_capability_read_word
+  pci_free_irq
+  pci_iomap
+  pci_iounmap
+  pci_request_irq
+
+# required by pcierockchiphost.ko
+  devm_pci_alloc_host_bridge
+  devm_pci_remap_cfg_resource
+  jiffies_to_usecs
+  of_pci_get_max_link_speed
+  pci_host_probe
+  pci_remove_root_bus
+  pci_stop_root_bus
+
+# required by pcs_xpcs.ko
+  clk_bulk_get_optional
+  devm_mdiobus_alloc_size
+  __devm_mdiobus_register
+  fwnode_mdio_find_device
+  mdiobus_c45_modify
+  mdiobus_c45_modify_changed
+  mdiobus_c45_read
+  mdiobus_c45_write
+  mdio_device_create
+  mdio_device_free
+  mdio_device_register
+  phylink_mii_c22_pcs_decode_state
+  phylink_mii_c22_pcs_encode_advertisement
+  phylink_mii_c45_pcs_get_state
+  phylink_resolve_c73
+
+# required by phy-rockchip-inno-usb3.ko
+  usb_add_phy
+
+# required by pinctrl-rockchip.ko
+  devm_kasprintf_strarray
+  pinconf_generic_parse_dt_config
+  pinctrl_force_default
+  pinctrl_force_sleep
+  pin_get_name
+  radix_tree_lookup
+
+# required by pl330.ko
+  __amba_driver_register
+  amba_driver_unregister
+  dma_async_device_register
+  dma_async_device_unregister
+  dmaengine_unmap_put
+  dma_get_slave_channel
+  loops_per_jiffy
+  pm_runtime_irq_safe
+
+# required by pm-domains.ko
+  arm_smccc_1_1_get_conduit
+  devm_of_regulator_get
+  of_genpd_add_provider_onecell
+  panic
+  pm_genpd_add_subdomain
+  pm_genpd_init
+  pm_genpd_remove
+  pm_wq
+
+# required by pwm-regulator.ko
+  regulator_map_voltage_iterate
+
+# required by pwm-rockchip.ko
+  devm_rc_allocate_device
+  devm_rc_register_device
+  __ndelay
+
+# required by pwm_bl.ko
+  backlight_device_register
+  backlight_device_unregister
+
+# required by pwrseq_simple.ko
+  bitmap_alloc
+  devm_gpiod_get_array
+  gpiod_set_array_value_cansleep
+  mmc_pwrseq_register
+  mmc_pwrseq_unregister
+
+# required by r8168.ko
+  alloc_etherdev_mqs
+  csum_ipv6_magic
+  ethtool_convert_legacy_u32_to_link_mode
+  ethtool_convert_link_mode_to_legacy_u32
+  linkwatch_fire_event
+  netif_set_tso_max_segs
+  netif_set_tso_max_size
+  pci_clear_master
+  pci_clear_mwi
+  pci_enable_msi
+  pci_enable_msix_range
+  pci_enable_wake
+  pci_get_slot
+  pci_prepare_to_sleep
+  pci_set_mwi
+  pci_wake_from_d3
+  proc_get_parent_data
+  proc_mkdir_data
+  __skb_pad
+  softnet_data
+
+# required by realtek.ko
+  genphy_c45_an_config_aneg
+  genphy_c45_aneg_done
+  genphy_c45_check_and_restart_aneg
+  genphy_c45_pma_read_abilities
+  genphy_c45_pma_resume
+  genphy_c45_pma_setup_forced
+  genphy_c45_pma_suspend
+  genphy_c45_read_status
+  genphy_handle_interrupt_no_ack
+  genphy_read_abilities
+  genphy_read_mmd_unsupported
+  genphy_update_link
+  genphy_write_mmd_unsupported
+  __mdiobus_c45_read
+  __mdiobus_c45_write
+  __mdiobus_read
+  __mdiobus_write
+  phy_basic_t1_features
+  __phy_modify
+  phy_modify_changed
+  phy_modify_mmd
+  phy_modify_mmd_changed
+  phy_modify_paged
+  phy_modify_paged_changed
+  phy_read_paged
+  phy_restore_page
+  phy_save_page
+  phy_select_page
+  phy_write_paged
+
+# required by reboot-mode.ko
+  kfree_const
+  kstrdup_const
+  strreplace
+
+# required by regmap-i3c.ko
+  i3c_device_do_priv_xfers
+
+# required by rfkill-rk.ko
+  rfkill_init_sw_state
+  rfkill_set_sw_state
+  simple_write_to_buffer
+  strcpy
+
+# required by rga3.ko
+  follow_pfnmap_end
+  follow_pfnmap_start
+  idr_alloc_cyclic
+  kstrdup_quotable_cmdline
+  mmput
+  mtree_load
+
+# required by rk628_misc.ko
+  platform_device_del
+
+# required by rk805-pwrkey.ko
+  devm_request_any_context_irq
+
+# required by rk806-core.ko
+  devm_regmap_add_irq_chip
+
+# required by rk806-regulator.ko
+  linear_range_get_selector_high
+  rdev_get_dev
+
+# required by rk806-spi.ko
+  spi_write_then_read
+
+# required by rk808.ko
+  devm_register_reboot_notifier
+  register_syscore_ops
+  regmap_add_irq_chip
+  regmap_del_irq_chip
+  unregister_syscore_ops
+
+# required by rk_cma_heap.ko
+  dma_heap_put
+
+# required by rk_fiq_debugger.ko
+  console_lock
+  console_unlock
+  cpu_pm_register_notifier
+  of_irq_parse_one
+  oops_in_progress
+  platform_device_register
+
+# required by rk_headset_irq_hook_adc.ko
+  iio_read_channel_raw
+
+# required by rk_ircut.ko
+  drain_workqueue
+
+# required by rk_system_heap.ko
+  contig_page_data
+  mod_node_page_state
+  __sg_page_iter_next
+  __sg_page_iter_start
+
+# required by rk_vcodec.ko
+  devm_iounmap
+  disable_hardirq
+  fdget
+  __kthread_init_worker
+  kthread_worker_fn
+  proc_create_single_data
+  reserve_iova
+
+# required by rknpu.ko
+  alloc_iova
+  alloc_iova_fast
+  drm_gem_handle_delete
+  drm_gem_mmap_obj
+  drm_gem_prime_export
+  drm_gem_prime_fd_to_handle
+  drm_gem_prime_handle_to_fd
+  drm_gem_prime_import_dev
+  free_iova
+  free_iova_fast
+  of_dma_configure_id
+  set_user_nice
+  vmf_insert_mixed
+  vm_insert_page
+
+# required by rknpu3.ko
+  of_translate_dma_region
+
+# required by rkvtunnel.ko
+  fget
+  filp_close
+
+# required by rockchip-cpufreq.ko
+  cpufreq_unregister_notifier
+
+# required by rockchip-dfi.ko
+  bitmap_print_to_pagebuf
+  __cpuhp_state_add_instance
+  __cpuhp_state_remove_instance
+  perf_event_sysfs_show
+  perf_pmu_migrate_context
+  perf_pmu_register
+  perf_pmu_unregister
+
+# required by rockchip-dma.ko
+  dmaenginem_async_device_register
+  dma_get_any_slave_channel
+  dmam_pool_create
+  gen_pool_dma_zalloc
+  of_gen_pool_get
+  vchan_dma_desc_free_list
+  vchan_find_desc
+  vchan_init
+  vchan_tx_desc_free
+  vchan_tx_submit
+
+# required by rockchip-fephy.ko
+  phy_basic_features
+
+# required by rockchip-hdmirx.ko
+  cpu_latency_qos_remove_request
+  smp_call_function_single
+  v4l2_ctrl_log_status
+  v4l2_ctrl_subscribe_event
+  v4l2_find_dv_timings_cap
+  v4l2_src_change_event_subscribe
+  vb2_fop_read
+
+# required by rockchip_bus.ko
+  cpu_topology
+
+# required by rockchip_charger_manager.ko
+  gpiod_set_debounce
+  power_supply_put
+  power_supply_unreg_notifier
+
+# required by rockchip_debug.ko
+  irq_get_nr_irqs
+
+# required by rockchip_dmc.ko
+  cpufreq_cpu_put
+  cpufreq_quick_get
+  devfreq_event_disable_edev
+  devfreq_event_enable_edev
+  devfreq_event_get_edev_by_phandle
+  devfreq_event_get_edev_count
+  devfreq_event_get_event
+  devfreq_monitor_resume
+  devfreq_monitor_start
+  devfreq_monitor_stop
+  devfreq_monitor_suspend
+  devfreq_update_interval
+  devm_devfreq_register_opp_notifier
+  dev_pm_opp_add_dynamic
+  input_close_device
+  input_open_device
+  input_register_handle
+  input_register_handler
+  input_unregister_handle
+
+# required by rockchip_dmc_common.ko
+  down_write_trylock
+
+# required by rockchip_headset_core.ko
+  iio_channel_get
+
+# required by rockchip_iommu.ko
+  dev_iommu_priv_set
+  devm_pm_domain_attach_list
+  devm_release_action
+  generic_single_device_group
+  iommu_alloc_pages_node_sz
+  iommu_device_register
+  iommu_device_sysfs_add
+  iommu_device_sysfs_remove
+  iommu_dma_get_resv_regions
+  iommu_free_pages
+  report_iommu_fault
+
+# required by rockchip_ipa.ko
+  of_get_compatible_child
+  thermal_zone_device_type
+
+# required by rockchip_opp_select.ko
+  dev_pm_opp_of_add_table
+  regulator_get_linear_step
+
+# required by rockchip_pm_config.ko
+  cpu_hotplug_disable
+  dev_pm_domain_attach_by_id
+  fwnode_gpiod_get_index
+  gpiod_put
+
+# required by rockchip_system_monitor.ko
+  add_cpu
+  bitmap_parselist
+  compat_only_sysfs_link_entry_to_kobj
+  dev_pm_qos_add_request
+  dev_pm_qos_remove_request
+  dev_pm_qos_update_request
+  remove_cpu
+
+# required by rockchip_thermal.ko
+  devm_clk_put
+  devm_thermal_of_zone_register
+  thermal_zone_device_disable
+  thermal_zone_device_enable
+  thermal_zone_device_priv
+  thermal_zone_device_update
+
+# required by rockchipdrm.ko
+  component_add
+  component_bind_all
+  component_compare_dev
+  component_compare_of
+  component_del
+  component_master_add_with_match
+  component_master_del
+  component_master_is_bound
+  component_match_add_release
+  component_unbind_all
+  devm_i2c_add_adapter
+  devm_of_phy_get_by_index
+  driver_find_device
+  drm_atomic_add_encoder_bridges
+  drm_atomic_bridge_chain_check
+  drm_atomic_commit
+  drm_atomic_get_new_crtc_for_encoder
+  drm_atomic_get_old_crtc_for_encoder
+  drm_atomic_get_plane_state
+  drm_atomic_helper_check
+  drm_atomic_helper_check_plane_state
+  drm_atomic_helper_cleanup_planes
+  drm_atomic_helper_commit
+  drm_atomic_helper_commit_hw_done
+  drm_atomic_helper_commit_modeset_disables
+  drm_atomic_helper_commit_modeset_enables
+  drm_atomic_helper_commit_planes
+  __drm_atomic_helper_connector_destroy_state
+  __drm_atomic_helper_connector_duplicate_state
+  __drm_atomic_helper_connector_reset
+  __drm_atomic_helper_crtc_destroy_state
+  __drm_atomic_helper_crtc_duplicate_state
+  __drm_atomic_helper_disable_plane
+  drm_atomic_helper_duplicate_state
+  drm_atomic_helper_fake_vblank
+  drm_atomic_helper_page_flip
+  __drm_atomic_helper_plane_destroy_state
+  __drm_atomic_helper_plane_duplicate_state
+  __drm_atomic_helper_plane_reset
+  drm_atomic_helper_set_config
+  drm_atomic_helper_shutdown
+  drm_atomic_helper_swap_state
+  drm_atomic_helper_wait_for_vblanks
+  drm_atomic_set_crtc_for_connector
+  drm_atomic_set_crtc_for_plane
+  drm_atomic_set_fb_for_plane
+  drm_atomic_set_mode_for_crtc
+  drm_atomic_state_alloc
+  __drm_atomic_state_free
+  drm_bridge_chain_mode_set
+  drm_connector_attach_vrr_capable_property
+  drm_connector_helper_hpd_irq_event
+  drm_connector_list_update
+  drm_connector_set_path_property
+  drm_connector_set_vrr_capable_property
+  drm_crtc_cleanup
+  drm_crtc_enable_color_mgmt
+  drm_crtc_from_index
+  drm_crtc_handle_vblank
+  drm_crtc_init_with_planes
+  drm_crtc_send_vblank_event
+  drm_crtc_vblank_count
+  drm_crtc_vblank_get
+  drm_crtc_vblank_off
+  drm_crtc_vblank_on
+  drm_crtc_vblank_put
+  drm_debugfs_create_files
+  drm_debugfs_remove_files
+  drm_dev_set_dma_dev
+  drm_edid_read_custom
+  drm_encoder_cleanup
+  drm_encoder_init
+  drm_event_reserve_init_locked
+  drm_flip_work_cleanup
+  drm_flip_work_commit
+  drm_flip_work_init
+  drm_flip_work_queue
+  drm_format_info
+  drm_format_info_bpp
+  drm_format_info_min_pitch
+  drm_framebuffer_cleanup
+  drm_framebuffer_init
+  drm_framebuffer_lookup
+  drm_gem_dmabuf_export
+  drm_gem_dmabuf_mmap
+  drm_gem_dmabuf_release
+  drm_gem_dmabuf_vmap
+  drm_gem_dmabuf_vunmap
+  drm_gem_fb_afbc_init
+  drm_gem_fb_create_handle
+  drm_gem_fb_init_with_funcs
+  drm_gem_map_attach
+  drm_gem_map_detach
+  drm_gem_map_dma_buf
+  drm_gem_unmap_dma_buf
+  drm_helper_mode_fill_fb_struct
+  drm_kms_helper_poll_enable
+  drm_kms_helper_poll_fini
+  drm_kms_helper_poll_init
+  drm_mm_init
+  drm_mm_insert_node_in_range
+  drmm_mode_config_init
+  drm_mm_print
+  drm_mm_remove_node
+  drm_mm_reserve_node
+  drm_mm_takedown
+  drm_mode_config_helper_resume
+  drm_mode_config_helper_suspend
+  drm_mode_config_reset
+  drm_mode_create_hdmi_colorspace_property
+  drm_mode_create_tv_properties_legacy
+  drm_mode_crtc_set_gamma_size
+  drm_mode_get_hv_timing
+  drm_mode_object_get
+  drm_mode_set_crtcinfo
+  drm_modeset_lock_all
+  drm_modeset_unlock_all
+  drm_mode_sort
+  drm_mode_validate_driver
+  drm_mode_validate_size
+  drm_mode_validate_ycbcr420
+  drm_of_component_match_add
+  drm_of_crtc_port_mask
+  drm_of_encoder_active_endpoint
+  drm_panel_init
+  drm_plane_cleanup
+  drm_plane_create_alpha_property
+  drm_plane_create_blend_mode_property
+  drm_plane_create_color_properties
+  drm_plane_create_rotation_property
+  drm_plane_create_scaling_filter_property
+  drm_plane_create_zpos_property
+  __drm_printfn_seq_file
+  drm_property_blob_get
+  drm_property_blob_put
+  drm_property_create
+  drm_property_create_bitmask
+  drm_property_create_blob
+  drm_property_create_bool
+  drm_property_create_object
+  drm_property_create_range
+  drm_property_destroy
+  drm_property_lookup_blob
+  drm_property_replace_blob
+  __drm_puts_seq_file
+  drm_rect_calc_hscale
+  drm_rect_calc_vscale
+  drm_rect_intersect
+  drm_self_refresh_helper_cleanup
+  drm_self_refresh_helper_init
+  drm_send_event_locked
+  drm_simple_encoder_init
+  drm_universal_plane_init
+  drm_vblank_init
+  drm_writeback_connector_init
+  drm_writeback_queue_job
+  drm_writeback_signal_completion
+  free_reserved_page
+  fwnode_get_name
+  hdmi_drm_infoframe_pack_only
+  iommu_domain_free
+  iommu_paging_domain_alloc_flags
+  irq_set_irqchip_state
+  kthread_cancel_delayed_work_sync
+  kthread_delayed_work_timer_fn
+  kthread_queue_delayed_work
+  memblock_free
+  memchr_inv
+  of_clk_set_defaults
+  of_fwnode_ops
+  of_get_next_parent
+  of_graph_get_port_by_id
+  of_graph_get_remote_endpoint
+  of_graph_get_remote_port
+  phy_mipi_dphy_get_default_config
+  platform_find_device_by_driver
+  __platform_register_drivers
+  platform_unregister_drivers
+  prot_ns_shared
+  rsi_present
+  sched_set_fifo_low
+  sort
+  sysfs_notify
+  video_firmware_drivers_only
+  __vmalloc_noprof
+
+# required by rtc-rk808.ko
+  rtc_time64_to_tm
+  rtc_update_irq
+
+# required by scmi_transport_optee.ko
+  platform_device_add_data
+
+# required by sdhci-of-arasan.ko
+  sdhci_add_host
+  sdhci_pltfm_remove
+  sdhci_set_power_and_bus_voltage
+  sdhci_set_uhs_signaling
+
+# required by sdhci-of-dwcmshc.ko
+  dma_get_required_mask
+  sdhci_adma_write_desc
+  sdhci_enable_v4_mode
+  sdhci_end_tuning
+  __sdhci_execute_tuning
+  sdhci_remove_host
+  sdhci_request
+  sdhci_reset_tuning
+  sdhci_start_tuning
+
+# required by sg.ko
+  blk_execute_rq_nowait
+  blk_get_queue
+  blk_mq_free_request
+  blk_put_queue
+  blk_rq_map_user_io
+  blk_rq_unmap_user
+  cdev_alloc
+  class_interface_unregister
+  fasync_helper
+  get_sg_io_hdr
+  kill_fasync
+  put_sg_io_hdr
+  _raw_write_lock_irq
+  _raw_write_unlock_irq
+  scsi_alloc_request
+  scsi_block_when_processing_errors
+  scsi_cmd_allowed
+  scsi_ioctl
+  scsi_ioctl_block_when_processing_errors
+  scsi_normalize_sense
+  __scsi_print_sense
+  scsi_register_interface
+  sdev_prefix_printk
+
+# required by sii902x.ko
+  hdmi_avi_infoframe_pack
+
+# required by smsc.ko
+  devm_clk_get_optional_enabled_with_rate
+  ethtool_puts
+
+# required by smsc95xx.ko
+  __irq_domain_alloc_fwnode
+  irq_domain_free_fwnode
+  irq_domain_simple_ops
+  __mdiobus_register
+  net_selftest
+  net_selftest_get_count
+  net_selftest_get_strings
+  phy_connect_direct
+  phy_disconnect
+  phy_ethtool_get_link_ksettings
+  phy_ethtool_nway_reset
+  phy_ethtool_set_link_ksettings
+  phy_find_first
+  phy_get_pause
+  phy_init_hw
+  phy_mii_ioctl
+  phy_print_status
+  phy_set_asym_pause
+  phy_start
+  phy_stop
+  phy_support_asym_pause
+  usb_autopm_get_interface_no_resume
+
+# required by snd-soc-aw883xx.ko
+  gpiod_set_raw_value_cansleep
+  snd_soc_register_component
+
+# required by snd-soc-es8326.ko
+  regcache_cache_bypass
+
+# required by snd-soc-hdmi-codec.ko
+  snd_ctl_add
+  snd_ctl_new1
+  snd_info_create_card_entry
+  snd_info_free_entry
+  snd_parse_eld
+  snd_pcm_add_chmap_ctls
+  snd_pcm_create_iec958_consumer_default
+  snd_pcm_fill_iec958_consumer
+  snd_pcm_fill_iec958_consumer_hw_params
+  snd_pcm_hw_constraint_eld
+  snd_pcm_stop
+  snd_print_eld_info
+  snd_show_eld
+
+# required by snd-soc-rk730.ko
+  snd_soc_dapm_force_enable_pin
+  snd_soc_dapm_sync
+
+# required by snd-soc-rk817.ko
+  snd_soc_component_exit_regmap
+  snd_soc_component_init_regmap
+
+# required by snd-soc-rockchip-hdmi.ko
+  snd_soc_dapm_new_widgets
+
+# required by snd-soc-rockchip-i2s-tdm.ko
+  regcache_sync_region
+
+# required by snd-soc-rockchip-multicodecs.ko
+  of_phandle_iterator_init
+  of_phandle_iterator_next
+  snd_soc_dapm_get_pin_switch
+  snd_soc_dapm_info_pin_switch
+  snd_soc_dapm_put_pin_switch
+  snd_soc_jack_add_zones
+  snd_soc_jack_get_type
+  snd_soc_poweroff
+
+# required by snd-soc-rockchip-spdif.ko
+  snd_pcm_create_iec958_consumer_hw_params
+
+# required by snd-soc-rockchip-spdifrx.ko
+  snd_ctl_notify
+  snd_soc_card_get_kcontrol
+
+# required by snd-soc-rockchip-trcm.ko
+  snd_dmaengine_pcm_prepare_slave_config
+  snd_dmaengine_pcm_refine_runtime_hwparams
+  snd_dmaengine_pcm_set_config_from_dai_data
+  snd_pcm_hw_constraint_integer
+  snd_pcm_period_elapsed
+  snd_pcm_set_managed_buffer
+  snd_soc_add_component
+  snd_soc_component_initialize
+
+# required by snd-soc-simple-card-utils.ko
+  devm_get_clk_from_child
+  devm_kvasprintf
+  of_graph_get_endpoint_count
+  of_graph_get_next_port
+  of_graph_get_port_parent
+  snd_pcm_hw_constraint_minmax
+  snd_soc_card_jack_new
+  snd_soc_component_get_jack_type
+  snd_soc_component_set_sysclk
+  snd_soc_dai_active
+  snd_soc_dlc_use_cpu_as_platform
+  snd_soc_dummy_dlc
+  snd_soc_get_dai_id
+  snd_soc_of_parse_audio_simple_widgets
+  snd_soc_of_parse_pin_switches
+  snd_soc_runtime_calc_hw
+
+# required by snd-soc-simple-card.ko
+  snd_soc_of_parse_aux_devs
+  snd_soc_of_parse_node_prefix
+
+# required by spi-bitbang.ko
+  spi_finalize_current_transfer
+
+# required by spi-gpio.ko
+  __devm_spi_alloc_controller
+
+# required by spi-rockchip-slave.ko
+  spi_finalize_current_message
+
+# required by spi-rockchip.ko
+  dev_warn_probe
+
+# required by spidev.ko
+  spi_target_abort
+  stream_open
+
+# required by st_lsm6dsx.ko
+  __iio_device_claim_direct
+  __iio_device_release_direct
+  iio_push_event
+  iio_read_mount_matrix
+  iio_show_mount_matrix
+
+# required by st_lsm6dsx_i3c.ko
+  i3c_device_match_id
+  i3cdev_to_dev
+  i3c_driver_register_with_owner
+  i3c_driver_unregister
+
+# required by st_lsm6dsx_spi.ko
+  __devm_regmap_init_spi
+  spi_get_device_id
+
+# required by stmmac-platform.ko
+  device_get_phy_mode
+  of_alias_get_highest_id
+  of_get_mac_address
+  of_phy_is_fixed_link
+
+# required by stmmac.ko
+  bpf_dispatcher_xdp_func
+  bpf_master_redirect_enabled_key
+  bpf_prog_put
+  bpf_stats_enabled_key
+  bpf_warn_invalid_xdp_action
+  devm_alloc_etherdev_mqs
+  __devm_alloc_percpu
+  dev_open
+  eth_header_parse_protocol
+  ethtool_mmsv_event_handle
+  ethtool_mmsv_get_mm
+  ethtool_mmsv_init
+  ethtool_mmsv_link_state_handle
+  ethtool_mmsv_set_mm
+  ethtool_mmsv_stop
+  flow_block_cb_setup_simple
+  flow_rule_match_basic
+  flow_rule_match_ipv4_addrs
+  flow_rule_match_ports
+  flow_rule_match_vlan
+  fwnode_find_reference
+  fwnode_get_named_child_node
+  fwnode_get_phy_node
+  get_device_system_crosststamp
+  hrtimer_try_to_cancel
+  mdiobus_get_phy
+  napi_alloc_skb
+  napi_build_skb
+  napi_complete_done
+  napi_disable
+  napi_enable
+  __napi_schedule
+  napi_schedule_prep
+  netdev_pick_tx
+  netdev_reset_tc
+  netdev_rss_key_fill
+  netdev_set_num_tc
+  netdev_set_tc_queue
+  netif_napi_add_weight_locked
+  __netif_napi_del_locked
+  __num_online_cpus
+  page_pool_alloc_pages
+  page_pool_create
+  page_pool_destroy
+  page_pool_put_unrefed_netmem
+  phylink_connect_phy
+  phylink_create
+  phylink_destroy
+  phylink_disconnect_phy
+  phylink_ethtool_get_eee
+  phylink_ethtool_get_pauseparam
+  phylink_ethtool_get_wol
+  phylink_ethtool_ksettings_get
+  phylink_ethtool_ksettings_set
+  phylink_ethtool_nway_reset
+  phylink_ethtool_set_eee
+  phylink_ethtool_set_pauseparam
+  phylink_ethtool_set_wol
+  phylink_expects_phy
+  phylink_fwnode_phy_connect
+  phylink_get_eee_err
+  phylink_limit_mac_speed
+  phylink_mii_ioctl
+  phylink_pcs_pre_init
+  phylink_prepare_resume
+  phylink_resume
+  phylink_rx_clk_stop_block
+  phylink_rx_clk_stop_unblock
+  phylink_speed_down
+  phylink_speed_up
+  phylink_start
+  phylink_stop
+  phylink_suspend
+  ptp_clock_event
+  ptp_clock_index
+  ptp_clock_register
+  ptp_clock_unregister
+  timespec64_add_safe
+  __traceiter_xdp_exception
+  __tracepoint_xdp_exception
+  xdp_convert_zc_to_xdp_frame
+  xdp_do_flush
+  xdp_do_redirect
+  xdp_features_clear_redirect_target
+  xdp_features_set_redirect_target
+  xdp_master_redirect
+  xdp_return_frame
+  xdp_return_frame_rx_napi
+  xdp_rxq_info_is_reg
+  __xdp_rxq_info_reg
+  xdp_rxq_info_reg_mem_model
+  xdp_rxq_info_unreg
+  xdp_rxq_info_unreg_mem_model
+  xdp_warn
+  xp_alloc
+  xp_dma_map
+  xp_dma_unmap
+  xp_free
+  xp_raw_get_data
+  xp_raw_get_dma
+  xp_set_rxq_info
+  xsk_clear_rx_need_wakeup
+  xsk_get_pool_from_qid
+  xsk_set_rx_need_wakeup
+  xsk_set_tx_need_wakeup
+  xsk_tx_completed
+  xsk_tx_peek_desc
+  xsk_tx_release
+  xsk_uses_need_wakeup
+
+# required by sw_sync.ko
+  dma_fence_signal_locked
+
+# required by tcpci_husb311.ko
+  device_find_child
+  device_match_name
+  tcpci_get_tcpm_port
+  tcpci_irq
+  tcpci_register_port
+  tcpci_unregister_port
+
+# required by tee.ko
+  add_uevent_var
+  class_find_device
+  gen_pool_first_fit_align
+  gen_pool_virt_to_phys
+  in_egroup_p
+  iov_iter_extract_pages
+  iov_iter_kvec
+  iov_iter_npages
+  unpin_user_pages
+  uuid_null
+  __xa_cmpxchg
+  xa_store
+
+# required by test_power.ko
+  param_get_bool
+  param_set_bool
+  power_supply_get_property_direct
+  power_supply_register_extension
+  power_supply_unregister_extension
+
+# required by timer-rockchip.ko
+  clockevents_config_and_register
+
+# required by tps65132-regulator.ko
+  regulator_set_active_discharge_regmap
+
+# required by trancevibrator.ko
+  usb_get_dev
+  usb_put_dev
+
+# required by ufs-rockchip.ko
+  devm_clk_bulk_get_all_enabled
+  ufshcd_dme_enable
+  ufshcd_dme_reset
+  ufshcd_dme_set_attr
+  ufshcd_pltfrm_init
+  ufshcd_pltfrm_remove
+  ufshcd_resume_complete
+  ufshcd_runtime_resume
+  ufshcd_runtime_suspend
+  ufshcd_suspend_prepare
+  ufshcd_system_resume
+  ufshcd_system_suspend
+
+# required by usb_f_rndis.ko
+  config_ep_by_speed
+  config_group_init_type_name
+  dev_get_stats
+  gether_attach_gadget
+  gether_cleanup
+  gether_connect
+  gether_detach_gadget
+  gether_disconnect
+  gether_get_dev_addr
+  gether_get_host_addr
+  gether_get_host_addr_u8
+  gether_get_ifname
+  gether_get_qmult
+  gether_register_netdev
+  gether_set_dev_addr
+  gether_set_gadget
+  gether_set_host_addr
+  gether_set_ifname
+  gether_set_qmult
+  gether_setup_name_default
+  skb_realloc_headroom
+  usb_assign_descriptors
+  usb_ep_alloc_request
+  usb_ep_autoconfig
+  usb_ep_disable
+  usb_ep_enable
+  usb_ep_free_request
+  usb_ep_queue
+  usb_free_all_descriptors
+  usb_function_register
+  usb_function_unregister
+  usb_gstrings_attach
+  usb_interface_id
+  usb_os_desc_prepare_interf_dir
+  usb_put_function_instance
+
+# required by usblp.ko
+  add_wait_queue
+  default_wake_function
+  remove_wait_queue
+  usb_anchor_urb
+  usb_find_common_endpoints
+  usb_find_interface
+  usb_get_intf
+  usb_kill_anchored_urbs
+  usb_poison_anchored_urbs
+  usb_put_intf
+  usb_unanchor_urb
+
+# required by valhall_kbase.ko
+  __bitmap_equal
+  __bitmap_or
+  __bitmap_weight
+  complete_all
+  debugfs_create_bool
+  devfreq_add_device
+  devfreq_cooling_em_register
+  devfreq_cooling_unregister
+  devfreq_remove_device
+  dev_pm_opp_find_freq_exact
+  dma_fence_default_wait
+  dma_fence_remove_callback
+  downgrade_write
+  down_read_trylock
+  dump_stack
+  find_get_pid
+  find_vma_intersection
+  __folio_lock
+  freezer_active
+  freezing_slow_path
+  generic_file_llseek
+  get_file_active
+  get_user_pages
+  get_user_pages_fast
+  hrtimer_active
+  hrtimer_setup_on_stack
+  iomem_resource
+  __kfifo_out_peek
+  kobject_del
+  kstrndup
+  kstrtobool_from_user
+  ktime_get_raw
+  ktime_get_raw_ts64
+  memchr
+  of_property_read_variable_u64_array
+  param_ops_byte
+  param_set_uint_minmax
+  percpu_counter_add_batch
+  percpu_counter_batch
+  pin_user_pages_remote
+  __put_cred
+  rb_first
+  rb_prev
+  rb_replace_node
+  __refrigerator
+  register_oom_notifier
+  __release_region
+  remap_vmalloc_range
+  __request_region
+  __seq_open_private
+  seq_release_private
+  set_freezable
+  shmem_file_setup
+  shrinker_free
+  simple_open
+  static_key_slow_inc
+  strcspn
+  _totalram_pages
+  __traceiter_gpu_mem_total
+  trace_output_call
+  __tracepoint_gpu_mem_total
+  trace_print_flags_seq
+  try_module_get
+  unlock_page
+  unmap_mapping_range
+  unpin_user_page
+  unregister_oom_notifier
+  vmalloc_user_noprof
+  vmf_insert_pfn_prot
+  vm_unmapped_area
+
+# required by video-rk628.ko
+  dput
+
+# required by video_rkcif.ko
+  arch_timer_read_counter
+  media_entity_setup_link
+  work_busy
+
+# required by video_rkisp.ko
+  devm_devfreq_remove_device
+  v4l2_ctrl_poll
+
+# required by video_rkvpss.ko
+  param_set_int
+  v4l2_fh_release
+
+# required by videobuf2-cma-sg.ko
+  frame_vector_to_pages
+  split_page
+  vb2_common_vm_ops
+  vb2_create_framevec
+  vb2_destroy_framevec
+  vm_map_ram
+  vm_unmap_ram
+
+# required by vl6180.ko
+  __devm_iio_trigger_alloc
+  devm_iio_trigger_register
+  iio_buffer_enabled
+  iio_read_const_attr
+  iio_trigger_poll_nested
+  iio_trigger_validate_own_device
+  iio_validate_own_trigger
