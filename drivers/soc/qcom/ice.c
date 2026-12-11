@@ -460,6 +460,13 @@ static int qcom_ice_program_wrapped_key(struct qcom_ice *ice, unsigned int slot,
 		unsigned int offset = qcom_ice_hwkm_slot_offset(ice);
 		unsigned int scm_slot = translate_hwkm_slot(ice, slot) + offset;
 
+		dev_info_ratelimited(dev,
+			"HWKM program: version=%#x control=%#x tpkey=%#x slot=%u scm_slot=%u cap=%u size=%u du=%u\n",
+			readl(ice->hwkm_base), readl(ice->base),
+			readl(ice->hwkm_base + QTI_HWKM_ICE_RG_TZ_TPKEY_RECEIVE_STATUS),
+			slot, scm_slot, ice->cap_idx, bkey->size,
+			bkey->crypto_cfg.data_unit_size);
+
 		/* Clear CFGE before programming the key. */
 		qcom_ice_writel(ice, 0x0, QCOM_ICE_REG_CRYPTOCFG(slot));
 		wmb();
@@ -478,6 +485,8 @@ static int qcom_ice_program_wrapped_key(struct qcom_ice *ice, unsigned int slot,
 		qcom_ice_writel(ice, le32_to_cpu(cfg.regval),
 				QCOM_ICE_REG_CRYPTOCFG(slot));
 		wmb();
+		dev_info_ratelimited(dev, "HWKM programmed: slot=%u cfg=%#x\n",
+				     slot, qcom_ice_readl(ice, QCOM_ICE_REG_CRYPTOCFG(slot)));
 		return 0;
 	}
 

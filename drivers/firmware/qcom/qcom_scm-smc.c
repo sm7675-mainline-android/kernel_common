@@ -190,7 +190,7 @@ int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
 	u32 smccc_call_type = atomic ? ARM_SMCCC_FAST_CALL : ARM_SMCCC_STD_CALL;
 	u32 qcom_smccc_convention = (qcom_convention == SMC_CONVENTION_ARM_32) ?
 				    ARM_SMCCC_SMC_32 : ARM_SMCCC_SMC_64;
-	struct arm_smccc_res smc_res;
+	struct arm_smccc_res smc_res = {};
 	struct arm_smccc_args smc = {0};
 
 	smc.args[0] = ARM_SMCCC_CALL_VAL(
@@ -257,6 +257,15 @@ int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
 		qtee_shmbridge_inv_shm_buf(&shm);
 		qtee_shmbridge_free_shm(&shm);
 	}
+
+	if (desc->svc == QCOM_SCM_SVC_ES &&
+	    desc->cmd == QCOM_SCM_ES_CONFIG_SET_ICE_KEY_V2)
+		dev_info_ratelimited(dev,
+			"ES set_key SMC: transport=%d raw=%ld r1=%#lx r2=%#lx r3=%#lx conv=%u arginfo=%#x slot=%llu size=%llu cipher=%llu du=%llu ce=%llu ext=%pa bridge=%d\n",
+			ret, (long)smc_res.a0, smc_res.a1, smc_res.a2, smc_res.a3,
+			qcom_convention, desc->arginfo, desc->args[0],
+			desc->args[2], desc->args[3], desc->args[4], desc->args[5],
+			&shm_paddr, use_shmbridge);
 
 	if (ret)
 		return ret;
