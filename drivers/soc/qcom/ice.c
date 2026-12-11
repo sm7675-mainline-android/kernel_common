@@ -437,7 +437,8 @@ static int qcom_ice_program_wrapped_key(struct qcom_ice *ice, unsigned int slot,
 	}
 	/* Initialize HWKM on demand before programming a wrapped key. */
 	if (ice->vendor_ce) {
-		if (qcom_ice_hwkm_init_required(ice) ||
+		if (!ice->hwkm_init_complete ||
+		    qcom_ice_hwkm_init_required(ice) ||
 		    !qcom_ice_hwkm_tpkey_set(ice)) {
 			ice->hwkm_init_complete = false;
 			qcom_ice_hwkm_init(ice);
@@ -548,12 +549,18 @@ EXPORT_SYMBOL_GPL(qcom_ice_program_key);
 
 int qcom_ice_evict_key(struct qcom_ice *ice, int slot)
 {
-	/*
-	 * Use the legacy invalidate command for vendor keyslots; preserve
-	 * the firmware interface used during host crypto initialization.
-	 */
-	if (ice->vendor_ce)
-		return qcom_scm_ice_invalidate_key(slot);
+	if (ice->vendor_ce) {
+		unsigned int scm_slot;
+
+		if (!ice->hwkm_init_complete)
+			return 0;
+
+		qcom_ice_writel(ice, 0, QCOM_ICE_REG_CRYPTOCFG(slot));
+		wmb();
+		scm_slot = translate_hwkm_slot(ice, slot) +
+			   qcom_ice_hwkm_slot_offset(ice);
+		return qcom_scm_ice_invalidate_key_ce(scm_slot, 0);
+	}
 
 	if (ice->hwkm_init_complete)
 		slot = translate_hwkm_slot(ice, slot);
