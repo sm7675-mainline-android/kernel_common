@@ -177,7 +177,6 @@ static int ufs_qcom_ice_init(struct ufs_qcom_host *host)
 	struct qcom_ice *ice;
 	union ufs_crypto_capabilities caps;
 	union ufs_crypto_cap_entry cap;
-	int cap_idx = -1;
 	int err;
 	int i;
 
@@ -217,19 +216,10 @@ static int ufs_qcom_ice_init(struct ufs_qcom_host *host)
 						       REG_UFS_CRYPTOCAP +
 						       i * sizeof(__le32)));
 		if (cap.algorithm_id == UFS_CRYPTO_ALG_AES_XTS &&
-		    cap.key_size == UFS_CRYPTO_KEY_SIZE_256) {
+		    cap.key_size == UFS_CRYPTO_KEY_SIZE_256)
 			profile->modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS] |=
 				cap.sdus_mask * 512;
-			/*
-			 * Use the AES-XTS-256 capability index when
-			 * programming ICE CRYPTOCFG.
-			 */
-			if (cap_idx < 0)
-				cap_idx = i;
-		}
 	}
-	if (cap_idx >= 0)
-		qcom_ice_set_cap_idx(ice, cap_idx);
 
 	hba->caps |= UFSHCD_CAP_CRYPTO;
 	hba->quirks |= UFSHCD_QUIRK_CUSTOM_CRYPTO_PROFILE;
@@ -750,7 +740,6 @@ static int ufs_qcom_suspend(struct ufs_hba *hba, enum ufs_pm_op pm_op,
 	if (status == PRE_CHANGE)
 		return 0;
 
-	/* Trace runtime and system power transitions. */
 	dev_dbg(hba->dev,
 		 "PM suspend %s: link_active=%d link_off=%d\n",
 		 pm_op == UFS_SYSTEM_PM ? "system" : "runtime",
@@ -1005,10 +994,6 @@ static int ufs_qcom_pwr_change_notify(struct ufs_hba *hba,
 		memcpy(&host->dev_req_params,
 				dev_req_params, sizeof(*dev_req_params));
 
-		/*
-		 * Report negotiated parameters without reprogramming the
-		 * PHY.
-		 */
 		dev_dbg(hba->dev,
 			 "pwr change: gear_tx=%u gear_rx=%u lane_tx=%u lane_rx=%u rate=%u\n",
 			 dev_req_params->gear_tx, dev_req_params->gear_rx,
@@ -1284,7 +1269,6 @@ static void ufs_qcom_advertise_quirks(struct ufs_hba *hba)
 {
 	const struct ufs_qcom_drvdata *drvdata = of_device_get_match_data(hba->dev);
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
-	struct device_node *np = hba->dev->of_node;
 
 	if (host->hw_ver.major == 0x2)
 		hba->quirks |= UFSHCD_QUIRK_BROKEN_UFS_HCI_VERSION;
@@ -1297,13 +1281,6 @@ static void ufs_qcom_advertise_quirks(struct ufs_hba *hba)
 
 	if (drvdata && drvdata->quirks)
 		hba->quirks |= drvdata->quirks;
-
-	/* Honor vendor DT properties that mark automatic Hibern8 as broken. */
-	if (np && (of_property_read_bool(np, "qcom,broken-ahit-wa") ||
-		   of_property_read_bool(np, "qcom,disable-lpm"))) {
-		hba->quirks |= UFSHCD_QUIRK_BROKEN_AUTO_HIBERN8;
-		dev_dbg(hba->dev, "automatic Hibern8 disabled by vendor DT quirk\n");
-	}
 }
 
 static void ufs_qcom_set_phy_gear(struct ufs_qcom_host *host)
@@ -1383,15 +1360,12 @@ static void ufs_qcom_set_caps(struct ufs_hba *hba)
 {
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 
-	/*
-	 * Keep clock scaling and runtime autosuspend disabled to match
-	 * the vendor configuration and avoid unsupported START_STOP
-	 * transitions. System suspend remains available.
-	 */
 	hba->caps |= UFSHCD_CAP_CLK_GATING | UFSHCD_CAP_HIBERN8_WITH_CLK_GATING;
+	hba->caps |= UFSHCD_CAP_CLK_SCALING | UFSHCD_CAP_WB_WITH_CLK_SCALING;
 	hba->caps |= UFSHCD_CAP_AUTO_BKOPS_SUSPEND;
 	hba->caps |= UFSHCD_CAP_WB_EN;
 	hba->caps |= UFSHCD_CAP_AGGR_POWER_COLLAPSE;
+	hba->caps |= UFSHCD_CAP_RPM_AUTOSUSPEND;
 
 	if (host->hw_ver.major >= 0x7)
 		hba->caps |= UFSHCD_CAP_TX_EQUALIZATION;
@@ -2138,8 +2112,7 @@ static int ufs_qcom_dump_regs(struct ufs_hba *hba, size_t offset, size_t len,
 static void ufs_qcom_dump_mcq_hci_regs(struct ufs_hba *hba)
 {
 	struct ufshcd_mcq_opr_info_t *opr = &hba->mcq_opr[0];
-	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
-	void __iomem *mcq_vs_base = host->mcq_vs_base;
+	void __iomem *mcq_vs_base = hba->mcq_base + UFS_MEM_VS_BASE;
 
 	struct dump_info {
 		void __iomem *base;
@@ -2291,44 +2264,15 @@ static void ufs_qcom_config_scaling_param(struct ufs_hba *hba,
 static int ufs_qcom_mcq_config_resource(struct ufs_hba *hba)
 {
 	struct platform_device *pdev = to_platform_device(hba->dev);
-	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
-	struct resource *res, *mem_res, *mcq;
-	resource_size_t start;
+	struct resource *res;
 
 	/* Map the MCQ configuration region */
 	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "mcq");
-	if (res)
-		goto map;
-
-	/*
-	 * Derive the MCQ configuration resource from ufs_mem for vendor
-	 * bindings that provide only the separate mcq_sqd and mcq_vs
-	 * windows.
-	 */
-	mem_res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "ufs_mem");
-	if (!mem_res) {
+	if (!res) {
 		dev_err(hba->dev, "MCQ resource not found in device tree\n");
 		return -ENODEV;
 	}
 
-	start = mem_res->start + MCQ_SQATTR_OFFSET(hba->mcq_capabilities);
-
-	mcq = devm_kzalloc(hba->dev, sizeof(*mcq), GFP_KERNEL);
-	if (!mcq)
-		return -ENOMEM;
-
-	mcq->start = start;
-	mcq->end = start + hba->nr_hw_queues * MCQ_QCFG_SIZE - 1;
-	mcq->flags = mem_res->flags;
-	mcq->name = "mcq";
-	res = mcq;
-
-	dev_dbg(hba->dev,
-		 "MCQ resource not in DT, derived 0x%llx-0x%llx (%u queues)\n",
-		 (unsigned long long)mcq->start, (unsigned long long)mcq->end,
-		 hba->nr_hw_queues);
-
-map:
 	hba->mcq_base = devm_ioremap_resource(hba->dev, res);
 	if (IS_ERR(hba->mcq_base)) {
 		dev_err(hba->dev, "Failed to map MCQ region: %ld\n",
@@ -2336,38 +2280,12 @@ map:
 		return PTR_ERR(hba->mcq_base);
 	}
 
-	/*
-	 * Map mcq_vs separately because it lies outside the derived MCQ
-	 * configuration resource.
-	 */
-	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "mcq_vs");
-	if (res) {
-		host->mcq_vs_base = devm_ioremap_resource(hba->dev, res);
-		if (IS_ERR(host->mcq_vs_base)) {
-			dev_err(hba->dev, "Failed to map mcq_vs: %ld\n",
-				PTR_ERR(host->mcq_vs_base));
-			host->mcq_vs_base = NULL;
-		} else {
-			dev_dbg(hba->dev,
-				 "MCQ VS mapped from mcq_vs %pa (size 0x%llx)\n",
-				 &res->start,
-				 (unsigned long long)resource_size(res));
-		}
-	} else {
-		dev_warn(hba->dev,
-			 "no mcq_vs resource; CQIS_VS reads fall back to mcq_base+0x%x\n",
-			 UFS_MEM_CQIS_VS);
-	}
-
 	return 0;
 }
 
 static int ufs_qcom_op_runtime_config(struct ufs_hba *hba)
 {
-	struct platform_device *pdev = to_platform_device(hba->dev);
 	struct ufshcd_mcq_opr_info_t *opr;
-	struct resource *sqd_res;
-	void __iomem *sqd_base = NULL;
 	int i;
 	u32 doorbell_offsets[OPR_MAX];
 
@@ -2388,39 +2306,16 @@ static int ufs_qcom_op_runtime_config(struct ufs_hba *hba)
 	doorbell_offsets[OPR_CQD] = UFS_QCOM_CQD_ADDR_OFFSET;
 	doorbell_offsets[OPR_CQIS] = UFS_QCOM_CQIS_ADDR_OFFSET;
 
-	/*
-	 * Map doorbells through mcq_sqd; the derived MCQ configuration
-	 * window does not cover the operational registers.
-	 */
-	sqd_res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "mcq_sqd");
-	if (sqd_res) {
-		sqd_base = devm_ioremap_resource(hba->dev, sqd_res);
-		if (IS_ERR(sqd_base)) {
-			dev_err(hba->dev, "Failed to map mcq_sqd: %ld\n",
-				PTR_ERR(sqd_base));
-			return PTR_ERR(sqd_base);
-		}
-		dev_dbg(hba->dev,
-			 "MCQ doorbells mapped from mcq_sqd %pa (size 0x%llx), stride 0x%x\n",
-			 &sqd_res->start,
-			 (unsigned long long)resource_size(sqd_res),
-			 UFS_QCOM_MCQ_STRIDE);
-	} else {
-		dev_warn(hba->dev,
-			 "no mcq_sqd resource, doorbells = mcq_base + 0x%lx\n",
-			 (unsigned long)UFS_QCOM_MCQ_SQD_OFFSET);
-	}
-
 	for (i = 0; i < OPR_MAX; i++) {
 		opr = &hba->mcq_opr[i];
 		opr->offset = doorbell_offsets[i];  /* Offset relative to mmio_base */
 		opr->stride = UFS_QCOM_MCQ_STRIDE;  /* 256 bytes between queues */
 
-		if (sqd_base)
-			opr->base = sqd_base + 0x40 * i;
-		else
-			opr->base = hba->mcq_base +
-				    (opr->offset - UFS_QCOM_MCQ_CONFIG_OFFSET);
+		/*
+		 * Calculate the actual doorbell base address within MCQ region:
+		 * base = mcq_base + (doorbell_offset - MCQ_CONFIG_OFFSET)
+		 */
+		opr->base = hba->mcq_base + (opr->offset - UFS_QCOM_MCQ_CONFIG_OFFSET);
 	}
 
 	return 0;
@@ -2435,16 +2330,8 @@ static int ufs_qcom_get_hba_mac(struct ufs_hba *hba)
 static int ufs_qcom_get_outstanding_cqs(struct ufs_hba *hba,
 					unsigned long *ocqs)
 {
-	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
-
-	/*
-	 * Return an error without mcq_vs so the caller polls all completion
-	 * queues.
-	 */
-	if (!host->mcq_vs_base)
-		return -ENODEV;
-
-	*ocqs = readl(host->mcq_vs_base + (UFS_MEM_CQIS_VS - UFS_MEM_VS_BASE));
+	/* Read from MCQ vendor-specific register in MCQ region */
+	*ocqs = readl(hba->mcq_base + UFS_MEM_CQIS_VS);
 
 	return 0;
 }

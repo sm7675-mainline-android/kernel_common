@@ -9554,20 +9554,11 @@ static int ufshcd_device_params_init(struct ufs_hba *hba)
 			QUERY_FLAG_IDN_PWR_ON_WPE, 0, &flag))
 		hba->dev_info.f_power_on_wp_en = flag;
 
-	/*
-	 * Retry maximum power mode discovery once after a transient UIC
-	 * failure so gear negotiation can proceed.
-	 */
-	if (ufshcd_get_max_pwr_mode(hba)) {
+	/* Probe maximum power mode co-supported by both UFS host and device */
+	if (ufshcd_get_max_pwr_mode(hba))
 		dev_err(hba->dev,
-			"%s: Failed getting max supported power mode, retrying\n",
+			"%s: Failed getting max supported power mode\n",
 			__func__);
-		msleep(20);
-		if (ufshcd_get_max_pwr_mode(hba))
-			dev_err(hba->dev,
-				"%s: still failed -- gear switch will be SKIPPED\n",
-				__func__);
-	}
 
 	ufshcd_retrieve_tx_eq_settings(hba);
 out:
@@ -9732,11 +9723,6 @@ static int ufshcd_post_device_init(struct ufs_hba *hba)
 	ufshcd_set_timestamp_attr(hba);
 
 	if (!hba->max_pwr_info.is_valid) {
-		/*
-		 * Report missing maximum power parameters instead of
-		 * silently retaining the initial gear and lane
-		 * configuration.
-		 */
 		dev_err(hba->dev,
 			"%s: max_pwr_info invalid -- SKIPPING power mode change, link stays at gear=%d lane=%d pwr=%d/%d\n",
 			__func__, hba->pwr_info.gear_tx, hba->pwr_info.lane_tx,
