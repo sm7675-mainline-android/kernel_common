@@ -74,6 +74,7 @@
 #define SLIM_USR_MC_DEFINE_CHAN		0x20
 #define SLIM_USR_MC_DEF_ACT_CHAN	0x21
 #define SLIM_USR_MC_CHAN_CTRL		0x23
+#define SLIM_USR_CHAN_CTRL_REMOVE	BIT(7)
 #define SLIM_USR_MC_RECONFIG_NOW	0x24
 #define SLIM_USR_MC_REQ_BW		0x28
 #define SLIM_USR_MC_CONNECT_SRC		0x2C
@@ -1141,6 +1142,61 @@ static int qcom_slim_ngd_enable_stream(struct slim_stream_runtime *rt)
 	return ret;
 }
 
+static int qcom_slim_ngd_disable_stream(struct slim_stream_runtime *rt)
+{
+	struct slim_device *sdev = rt->dev;
+	struct slim_controller *ctrl = sdev->ctrl;
+	struct slim_val_inf msg = {0};
+	u8 wbuf[SLIM_MSGQ_BUF_LEN];
+	u8 rbuf[SLIM_MSGQ_BUF_LEN];
+	struct slim_msg_txn txn = {0};
+	int i, ret;
+
+	txn.mt = SLIM_MSG_MT_DEST_REFERRED_USER;
+	txn.dt = SLIM_MSG_DEST_LOGICALADDR;
+	txn.la = SLIM_LA_MGR;
+	txn.msg = &msg;
+	msg.wbuf = wbuf;
+	msg.rbuf = rbuf;
+
+	wbuf[0] = SLIM_USR_CHAN_CTRL_REMOVE | (sdev->laddr & 0x1f);
+	ret = slim_alloc_txn_tid(ctrl, &txn);
+	if (ret)
+		return ret;
+	wbuf[1] = txn.tid;
+	msg.num_bytes = 2;
+	for (i = 0; i < rt->num_ports; i++)
+		wbuf[msg.num_bytes++] = rt->ports[i].ch.id;
+
+	txn.mc = SLIM_USR_MC_CHAN_CTRL;
+	txn.rl = msg.num_bytes + 4;
+	ret = qcom_slim_ngd_xfer_msg_sync(ctrl, &txn);
+	if (ret) {
+		slim_free_txn_tid(ctrl, &txn);
+		return dev_err_probe(&sdev->dev, ret,
+				     "NGD remove channel failed\n");
+	}
+
+	txn.mc = SLIM_USR_MC_RECONFIG_NOW;
+	msg.num_bytes = 2;
+	wbuf[1] = sdev->laddr;
+	txn.rl = msg.num_bytes + 4;
+	ret = slim_alloc_txn_tid(ctrl, &txn);
+	if (ret)
+		return ret;
+	wbuf[0] = txn.tid;
+	ret = qcom_slim_ngd_xfer_msg_sync(ctrl, &txn);
+	if (ret) {
+		slim_free_txn_tid(ctrl, &txn);
+		return dev_err_probe(&sdev->dev, ret,
+				     "NGD remove reconfiguration failed\n");
+	}
+
+	for (i = 0; i < rt->num_ports; i++)
+		rt->ports[i].ch.state = SLIM_CH_STATE_REMOVED;
+	return 0;
+}
+
 static int qcom_slim_ngd_get_laddr(struct slim_controller *ctrl,
 				   struct slim_eaddr *ea, u8 *laddr)
 {
@@ -1729,6 +1785,7 @@ static int qcom_slim_ngd_ctrl_probe(struct platform_device *pdev)
 	ctrl->ctrl.clkgear = SLIM_MAX_CLK_GEAR;
 	ctrl->ctrl.get_laddr = qcom_slim_ngd_get_laddr;
 	ctrl->ctrl.enable_stream = qcom_slim_ngd_enable_stream;
+	ctrl->ctrl.disable_stream = qcom_slim_ngd_disable_stream;
 	ctrl->ctrl.xfer_msg = qcom_slim_ngd_xfer_msg;
 	ctrl->ctrl.wakeup = NULL;
 	ctrl->state = QCOM_SLIM_NGD_CTRL_DOWN;
