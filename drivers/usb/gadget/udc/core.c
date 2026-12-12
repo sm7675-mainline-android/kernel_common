@@ -1638,6 +1638,7 @@ static int gadget_bind_driver(struct device *dev)
 	struct usb_udc *udc = gadget->udc;
 	struct usb_gadget_driver *driver = container_of(dev->driver,
 			struct usb_gadget_driver, driver);
+	const char *stage = "bind";
 	int ret = 0;
 
 	mutex_lock(&udc_lock);
@@ -1658,6 +1659,7 @@ static int gadget_bind_driver(struct device *dev)
 		goto err_bind;
 
 	mutex_lock(&udc->connect_lock);
+	stage = "udc-start";
 	ret = usb_gadget_udc_start_locked(udc);
 	if (ret) {
 		mutex_unlock(&udc->connect_lock);
@@ -1665,6 +1667,7 @@ static int gadget_bind_driver(struct device *dev)
 	}
 	usb_gadget_enable_async_callbacks(udc);
 	udc->allow_connect = true;
+	stage = "connect";
 	ret = usb_udc_connect_control_locked(udc);
 	if (ret)
 		goto err_connect_control;
@@ -1686,9 +1689,9 @@ static int gadget_bind_driver(struct device *dev)
 	driver->unbind(udc->gadget);
 
  err_bind:
-	if (ret != -EISNAM)
-		dev_err(&udc->dev, "failed to start %s: %d\n",
-			driver->function, ret);
+	dev_err_ratelimited(&udc->dev,
+		"failed to start %s: stage=%s err=%d state=%s\n",
+		driver->function, stage, ret, usb_state_string(gadget->state));
 
 	mutex_lock(&udc_lock);
 	udc->driver = NULL;
@@ -1753,8 +1756,19 @@ int usb_gadget_register_driver_owner(struct usb_gadget_driver *driver,
 	mutex_lock(&udc_lock);
 	if (!driver->is_bound) {
 		if (driver->match_existing_only) {
-			pr_warn("%s: couldn't find an available UDC or it's busy\n",
-					driver->function);
+			struct usb_udc *candidate;
+			unsigned int registered = 0;
+
+			list_for_each_entry(candidate, &udc_list, list) {
+				registered++;
+				dev_warn_ratelimited(&candidate->dev,
+					"bind request=%s requested_udc=%s owner=%s state=%s\n",
+					driver->function, driver->udc_name ?: "any",
+					candidate->driver ? candidate->driver->function : "none",
+					usb_state_string(candidate->gadget->state));
+			}
+			pr_warn_ratelimited("%s: couldn't find an available UDC or it's busy; requested_udc=%s registered=%u\n",
+				driver->function, driver->udc_name ?: "any", registered);
 			ret = -EBUSY;
 		} else {
 			pr_info("%s: couldn't find an available UDC\n",
