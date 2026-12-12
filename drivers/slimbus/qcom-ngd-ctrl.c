@@ -1057,7 +1057,11 @@ static int qcom_slim_ngd_enable_stream(struct slim_stream_runtime *rt)
 	u8 wbuf[SLIM_MSGQ_BUF_LEN];
 	u8 rbuf[SLIM_MSGQ_BUF_LEN];
 	struct slim_msg_txn txn = {0,};
+	u8 protocol = rt->prot;
 	int i, ret;
+
+	if (protocol >= SLIM_PROTO_PUSH)
+		protocol++;
 
 	txn.mt = SLIM_MSG_MT_DEST_REFERRED_USER;
 	txn.dt = SLIM_MSG_DEST_LOGICALADDR;
@@ -1091,14 +1095,9 @@ static int qcom_slim_ngd_enable_stream(struct slim_stream_runtime *rt)
 				wbuf[txn.msg->num_bytes] |= BIT(5);
 
 			txn.msg->num_bytes++;
-			wbuf[txn.msg->num_bytes++] = exp << 4 | rt->prot;
-
-			if (rt->prot == SLIM_PROTO_ISO)
-				wbuf[txn.msg->num_bytes++] =
-						port->ch.prrate |
+			wbuf[txn.msg->num_bytes++] = exp << 4 | protocol;
+			wbuf[txn.msg->num_bytes++] = port->ch.prrate |
 						SLIM_CHANNEL_CONTENT_FL;
-			else
-				wbuf[txn.msg->num_bytes++] =  port->ch.prrate;
 
 			ret = slim_alloc_txn_tid(ctrl, &txn);
 			if (ret) {
