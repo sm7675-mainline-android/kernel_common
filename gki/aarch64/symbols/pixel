@@ -1720,6 +1720,7 @@
   netif_rx
   netif_tx_wake_queue
   netlink_broadcast_filtered
+  netlink_capable
   __netlink_kernel_create
   netlink_kernel_release
   netlink_register_notifier
@@ -1965,6 +1966,7 @@
   phy_power_on
   phy_set_mode_ext
   phy_set_speed
+  phy_validate
   pidfd_get_task
   pid_task
   pinconf_generic_dt_free_map

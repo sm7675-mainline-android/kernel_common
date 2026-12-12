@@ -34,6 +34,7 @@
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/personality.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -370,7 +371,6 @@ static bool is_content_clear(struct __test_metadata *_metadata,
 	unsigned long aligned_len = ALIGN(buf_offs + len, self->page_size) - aligned_buf_offs;
 	unsigned long i = 0;
 	char *ptr;
-	int ret;
 
 	ptr = mmap(NULL, aligned_len, PROT_READ, MAP_SHARED, wrapfd, aligned_buf_offs);
 	ASSERT_NE(ptr, MAP_FAILED);
@@ -973,6 +973,126 @@ TEST_F(wrapfd_tests, wrap_rdwr)
 	close(wrapfd);
 }
 
+static int get_vma_prot(void *addr, int *prot)
+{
+	unsigned long target = (unsigned long)addr;
+	unsigned long start, end;
+	char perms[5] = {};
+	char *line = NULL;
+	size_t len = 0;
+	int ret = -ENOENT;
+	FILE *fp;
+
+	fp = fopen("/proc/self/maps", "r");
+	if (!fp)
+		return -errno;
+
+	while (getline(&line, &len, fp) != -1) {
+		if (sscanf(line, "%lx-%lx %4s", &start, &end, perms) != 3)
+			continue;
+
+		if (target >= start && target < end) {
+			*prot = 0;
+			if (perms[0] == 'r')
+				*prot |= PROT_READ;
+			if (perms[1] == 'w')
+				*prot |= PROT_WRITE;
+			if (perms[2] == 'x')
+				*prot |= PROT_EXEC;
+			ret = 0;
+			break;
+		}
+	}
+
+	free(line);
+	fclose(fp);
+	return ret;
+}
+
+static const int exec_prots[] = {
+	PROT_EXEC,
+	PROT_READ | PROT_EXEC,
+	PROT_WRITE | PROT_EXEC,
+	PROT_READ | PROT_WRITE | PROT_EXEC,
+};
+
+static void __test_mprotect_noexec(struct __test_metadata *_metadata,
+				   FIXTURE_DATA(wrapfd_tests) *self,
+				   int wrapfd)
+{
+	int prot;
+	void *ptr;
+	size_t i;
+
+	ptr = mmap(NULL, self->size, PROT_READ, MAP_SHARED, wrapfd, 0);
+	ASSERT_NE(ptr, MAP_FAILED);
+
+	ASSERT_EQ(get_vma_prot(ptr, &prot), 0);
+	ASSERT_EQ(prot, PROT_READ);
+
+	/* Ensure VM_MAYEXEC is cleared so mprotect() cannot make the mapping executable. */
+	for (i = 0; i < ARRAY_SIZE(exec_prots); i++) {
+		ASSERT_EQ(mprotect(ptr, self->size, exec_prots[i]), -1);
+		ASSERT_EQ(errno, EACCES);
+	}
+
+	ASSERT_EQ(munmap(ptr, self->size), 0);
+}
+
+TEST_F(wrapfd_tests, wrap_exec)
+{
+	int wrapfd, orig_pers;
+	void *ptr;
+	size_t i;
+
+	/* Ensure no combination of PROT_EXEC is deemed valid. */
+	for (i = 0; i < ARRAY_SIZE(exec_prots); i++) {
+		wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, exec_prots[i]);
+		ASSERT_LT(wrapfd, 0);
+		ASSERT_EQ(errno, EINVAL);
+	}
+
+	wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, PROT_READ | PROT_WRITE);
+	ASSERT_GE(wrapfd, 0);
+
+	/* Per personality(2), 0xffffffff retrieves the current personality without changing it. */
+	orig_pers = personality(0xffffffffU);
+	ASSERT_NE(orig_pers, -1);
+
+	/* Clear READ_IMPLIES_EXEC to ensure a normal personality. */
+	ASSERT_NE(personality((unsigned int)orig_pers & ~READ_IMPLIES_EXEC), -1);
+
+	/* Ensure wrapfd cannot be mapped as executable under a normal personality. */
+	for (i = 0; i < ARRAY_SIZE(exec_prots); i++) {
+		ptr = mmap(NULL, self->size, exec_prots[i], MAP_SHARED, wrapfd, 0);
+		ASSERT_EQ(ptr, MAP_FAILED);
+		ASSERT_EQ(errno, EPERM);
+	}
+
+	/* Ensure non-executable mappings cannot be upgraded via mprotect(). */
+	__test_mprotect_noexec(_metadata, self, wrapfd);
+
+	/*
+	 * Under READ_IMPLIES_EXEC, readable mappings must succeed without execute permissions
+	 * and remain non-upgradable via mprotect(), while explicit PROT_EXEC without PROT_READ
+	 * must still fail with EPERM.
+	 */
+	ASSERT_NE(personality((unsigned int)orig_pers | READ_IMPLIES_EXEC), -1);
+
+	ptr = mmap(NULL, self->size, PROT_EXEC, MAP_SHARED, wrapfd, 0);
+	ASSERT_EQ(ptr, MAP_FAILED);
+	ASSERT_EQ(errno, EPERM);
+
+	ptr = mmap(NULL, self->size, PROT_WRITE | PROT_EXEC, MAP_SHARED, wrapfd, 0);
+	ASSERT_EQ(ptr, MAP_FAILED);
+	ASSERT_EQ(errno, EPERM);
+
+	__test_mprotect_noexec(_metadata, self, wrapfd);
+
+	ASSERT_NE(personality((unsigned int)orig_pers), -1);
+	close(wrapfd);
+}
+
 /* Bionic's implementation of libc does not have a wrapper for remap_file_pages(). */
 #ifdef __ANDROID__
 static int remap_file_pages(void *addr, size_t size, int prot, size_t pgoff, int flags)
@@ -1131,7 +1251,6 @@ TEST_F(wrapfd_tests, wrap_fork)
 TEST_F(wrapfd_tests, dup)
 {
 	int wrapfd, wrapfd2;
-	char *ptr;
 
 	wrapfd = wrapfd_wrap(self->dev_fd, self->dmabuf_fd, PROT_READ | PROT_WRITE);
 	ASSERT_TRUE(wrapfd >= 0);
@@ -1264,6 +1383,10 @@ TEST_F(wrapfd_tests, rewrap)
 	ASSERT_EQ(wrapfd_acquire_ownership(wrapfd2), 0);
 	ASSERT_EQ(wrapfd_load(wrapfd2, self->fd, 0, 0, self->size), 0);
 
+	/* Ensure re-wrapping a buffer as PROT_EXEC fails. */
+	ASSERT_LT(wrapfd_rewrap(wrapfd2, PROT_READ | PROT_EXEC), 0);
+	ASSERT_EQ(errno, EINVAL);
+
 	/* Convert back to read-only */
 	wrapfd3 = wrapfd_rewrap(wrapfd2, PROT_READ);
 	ASSERT_TRUE(wrapfd3 >= 0);
@@ -1336,7 +1459,7 @@ TEST_F(wrapfd_tests, repopulate)
 	int wrapfd, wrapfd2;
 	unsigned int state;
 	struct stat sb;
-	int status;
+	int status, flags;
 	char *ptr;
 	pid_t pid;
 
@@ -1424,10 +1547,18 @@ TEST_F(wrapfd_tests, repopulate)
 	ASSERT_TRUE(wrapfd_get_state(wrapfd, &state) == 0 &&
 		    state == WRAPFD_CONTENT_EMPTY);
 
-	/* Repopulate with a smaller buffer and verify size and bounds */
+	/* Verify that the wrap's intended access permissions are still the same when emptied. */
+	flags = fcntl(wrapfd, F_GETFL);
+	ASSERT_GT(flags, -1);
+	ASSERT_EQ(flags & O_ACCMODE, O_RDWR);
+
+	/* Repopulate with a smaller buffer and verify size and bounds and access permissions. */
 	ASSERT_EQ(wrapfd_repopulate(self->dev_fd, wrapfd, small_fd), 0);
 	ASSERT_TRUE(wrapfd_get_state(wrapfd, &state) == 0 &&
 		    state == WRAPFD_CONTENT_RDWR);
+	flags = fcntl(wrapfd, F_GETFL);
+	ASSERT_GT(flags, -1);
+	ASSERT_EQ(flags & O_ACCMODE, O_RDWR);
 	ASSERT_TRUE(wrapfd_repopulate(self->dev_fd, wrapfd, dmabuf_fd) < 0 &&
 		    errno == EINVAL);
 	ASSERT_EQ(fstat(wrapfd, &sb), 0);
@@ -1483,10 +1614,18 @@ TEST_F(wrapfd_tests, repopulate)
 	ASSERT_EQ(wrapfd_acquire_ownership(wrapfd), 0);
 	ASSERT_EQ(wrapfd_empty(wrapfd), 0);
 
+	/* Verify that the wrap's intended access permissions are still the same when emptied. */
+	flags = fcntl(wrapfd, F_GETFL);
+	ASSERT_GT(flags, -1);
+	ASSERT_EQ(flags & O_ACCMODE, O_RDONLY);
+
 	/* Repopulate read-only wrapfd with read-only buffer */
 	ASSERT_EQ(wrapfd_repopulate(self->dev_fd, wrapfd, rdonly_dmabuf_fd), 0);
 	ASSERT_TRUE(wrapfd_get_state(wrapfd, &state) == 0 &&
 		    state == WRAPFD_CONTENT_RDONLY);
+	flags = fcntl(wrapfd, F_GETFL);
+	ASSERT_GT(flags, -1);
+	ASSERT_EQ(flags & O_ACCMODE, O_RDONLY);
 	ptr = mmap(NULL, self->size, PROT_READ | PROT_WRITE, MAP_SHARED,
 		   wrapfd, 0);
 	ASSERT_TRUE(ptr == MAP_FAILED && errno == EACCES);
@@ -1500,6 +1639,9 @@ TEST_F(wrapfd_tests, repopulate)
 	ASSERT_EQ(wrapfd_repopulate(self->dev_fd, wrapfd, dmabuf_fd), 0);
 	ASSERT_TRUE(wrapfd_get_state(wrapfd, &state) == 0 &&
 		    state == WRAPFD_CONTENT_RDONLY);
+	flags = fcntl(wrapfd, F_GETFL);
+	ASSERT_GT(flags, -1);
+	ASSERT_EQ(flags & O_ACCMODE, O_RDONLY);
 	ptr = mmap(NULL, self->size, PROT_READ | PROT_WRITE, MAP_SHARED,
 		   wrapfd, 0);
 	ASSERT_TRUE(ptr == MAP_FAILED && errno == EACCES);
