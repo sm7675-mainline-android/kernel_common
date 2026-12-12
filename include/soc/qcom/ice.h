@@ -15,6 +15,7 @@ void qcom_ice_set_cap_idx(struct qcom_ice *ice, u8 cap_idx);
 int qcom_ice_enable(struct qcom_ice *ice);
 int qcom_ice_resume(struct qcom_ice *ice);
 int qcom_ice_suspend(struct qcom_ice *ice);
+int qcom_ice_check_keyslot(struct qcom_ice *ice, unsigned int slot);
 int qcom_ice_program_key(struct qcom_ice *ice, unsigned int slot,
 			 const struct blk_crypto_key *blk_key);
 int qcom_ice_evict_key(struct qcom_ice *ice, int slot);

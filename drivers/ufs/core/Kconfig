@@ -52,6 +52,8 @@ config SCSI_UFS_PANIC_ON_FATAL
 	  for devices where continuing after a fatal UFS error risks further
 	  filesystem damage. Ordinary command errors and recoverable link errors
 	  do not trigger this action.
+	  Also stop on loss of vendor Qualcomm HWKM readiness after a wrapped
+	  key has been programmed, before submitting further encrypted I/O.
 
 config SCSI_UFS_HWMON
 	bool "UFS Temperature Notification"
