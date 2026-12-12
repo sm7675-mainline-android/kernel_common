@@ -1112,6 +1112,10 @@ static int qcom_slim_ngd_enable_stream(struct slim_stream_runtime *rt)
 
 	txn.mc = SLIM_USR_MC_DEF_ACT_CHAN;
 	txn.rl = txn.msg->num_bytes + 4;
+	dev_info(&sdev->dev,
+		 "NGD stream rate=%u bps=%u protocol=%u wire_protocol=%u payload=%*ph\n",
+		 rt->rate, rt->bps, rt->prot, protocol,
+		 txn.msg->num_bytes, wbuf);
 	ret = qcom_slim_ngd_xfer_msg_sync(ctrl, &txn);
 	if (ret) {
 		slim_free_txn_tid(ctrl, &txn);
@@ -1170,6 +1174,8 @@ static int qcom_slim_ngd_disable_stream(struct slim_stream_runtime *rt)
 
 	txn.mc = SLIM_USR_MC_CHAN_CTRL;
 	txn.rl = msg.num_bytes + 4;
+	dev_info(&sdev->dev, "NGD remove rate=%u ports=%d payload=%*ph\n",
+		 rt->rate, rt->num_ports, msg.num_bytes, wbuf);
 	ret = qcom_slim_ngd_xfer_msg_sync(ctrl, &txn);
 	if (ret) {
 		slim_free_txn_tid(ctrl, &txn);
@@ -1194,6 +1200,8 @@ static int qcom_slim_ngd_disable_stream(struct slim_stream_runtime *rt)
 
 	for (i = 0; i < rt->num_ports; i++)
 		rt->ports[i].ch.state = SLIM_CH_STATE_REMOVED;
+	dev_info(&sdev->dev, "NGD remove complete rate=%u ports=%d\n",
+		 rt->rate, rt->num_ports);
 	return 0;
 }
 
