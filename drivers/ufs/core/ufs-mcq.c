@@ -622,7 +622,7 @@ int ufshcd_mcq_sq_cleanup(struct ufs_hba *hba, int task_tag)
 	struct scsi_cmnd *cmd = lrbp->cmd;
 	struct ufs_hw_queue *hwq;
 	void __iomem *reg, *opr_sqd_base;
-	u32 nexus, id, val;
+	u32 nexus, id, val, rtc;
 	int err;
 
 	if (hba->quirks & UFSHCD_QUIRK_MCQ_BROKEN_RTC)
@@ -665,11 +665,14 @@ int ufshcd_mcq_sq_cleanup(struct ufs_hba *hba, int task_tag)
 	if (err)
 		dev_err(hba->dev, "%s: failed. hwq=%d, tag=%d err=%d\n",
 			__func__, id, task_tag, err);
-	else
-		dev_info(hba->dev,
-			 "%s, hwq %d: cleanup return code (RTC) %ld\n",
-			 __func__, id,
-			 FIELD_GET(SQ_ICU_ERR_CODE_MASK, readl(reg)));
+	else {
+		rtc = FIELD_GET(SQ_ICU_ERR_CODE_MASK, val);
+		if (rtc) {
+			dev_err(hba->dev, "%s: cleanup failed: hwq=%u tag=%d RTC=%u\n",
+				__func__, id, task_tag, rtc);
+			err = -EIO;
+		}
+	}
 
 	if (ufshcd_mcq_sq_start(hba, hwq))
 		err = -ETIMEDOUT;
@@ -701,39 +704,50 @@ static void ufshcd_mcq_nullify_sqe(struct utp_transfer_req_desc *utrd)
  * @hwq: Hardware Queue to be searched.
  * @task_tag: The command's task tag.
  *
- * Return: true if the SQE containing the command is present in the SQ
- * (not fetched by the controller); returns false if the SQE is not in the SQ.
+ * Return: 1 if the SQE is present, 0 if absent, or a negative error code.
  */
-static bool ufshcd_mcq_sqe_search(struct ufs_hba *hba,
+static int ufshcd_mcq_sqe_search(struct ufs_hba *hba,
 				  struct ufs_hw_queue *hwq, int task_tag)
 {
 	struct ufshcd_lrb *lrbp = &hba->lrb[task_tag];
 	struct utp_transfer_req_desc *utrd;
 	__le64  cmd_desc_base_addr;
-	bool ret = false;
+	int ret = 0, start_err;
+	unsigned long flags;
 	u64 addr, match;
-	u32 sq_head_slot;
+	u32 sq_head, sq_head_slot, sq_tail_slot;
 
 	if (hba->quirks & UFSHCD_QUIRK_MCQ_BROKEN_RTC)
-		return true;
+		return -EOPNOTSUPP;
 
 	mutex_lock(&hwq->sq_mutex);
 
-	ufshcd_mcq_sq_stop(hba, hwq);
-	sq_head_slot = ufshcd_mcq_get_sq_head_slot(hwq);
-	if (sq_head_slot == hwq->sq_tail_slot)
-		goto out;
+	ret = ufshcd_mcq_sq_stop(hba, hwq);
+	if (ret)
+		goto restart;
+
+	spin_lock_irqsave(&hwq->sq_lock, flags);
+	sq_head = readl(hwq->mcq_sq_head);
+	sq_head_slot = sq_head / sizeof(*utrd);
+	sq_tail_slot = hwq->sq_tail_slot;
+	if (sq_head % sizeof(*utrd) || sq_head_slot >= hwq->max_entries ||
+	    sq_tail_slot >= hwq->max_entries) {
+		dev_err(hba->dev, "Invalid SQ pointers: hwq=%u head=%#x tail=%u depth=%u\n",
+			hwq->id, sq_head, sq_tail_slot, hwq->max_entries);
+		ret = -EIO;
+		goto unlock_sq;
+	}
 
 	cmd_desc_base_addr = lrbp->utr_descriptor_ptr->command_desc_base_addr;
 	addr = le64_to_cpu(cmd_desc_base_addr) & CQE_UCD_BA;
 
-	while (sq_head_slot != hwq->sq_tail_slot) {
+	while (sq_head_slot != sq_tail_slot) {
 		utrd = hwq->sqe_base_addr + sq_head_slot;
 		match = le64_to_cpu(utrd->command_desc_base_addr) & CQE_UCD_BA;
 		if (addr == match) {
 			ufshcd_mcq_nullify_sqe(utrd);
-			ret = true;
-			goto out;
+			ret = 1;
+			goto unlock_sq;
 		}
 
 		sq_head_slot++;
@@ -741,8 +755,12 @@ static bool ufshcd_mcq_sqe_search(struct ufs_hba *hba,
 			sq_head_slot = 0;
 	}
 
-out:
-	ufshcd_mcq_sq_start(hba, hwq);
+unlock_sq:
+	spin_unlock_irqrestore(&hwq->sq_lock, flags);
+restart:
+	start_err = ufshcd_mcq_sq_start(hba, hwq);
+	if (start_err)
+		ret = start_err;
 	mutex_unlock(&hwq->sq_mutex);
 	return ret;
 }
@@ -789,13 +807,14 @@ int ufshcd_mcq_abort(struct scsi_cmnd *cmd)
 		hba->ufshcd_state, hba->uic_link_state,
 		ufsmcq_readl(hba, ufshcd_mcq_cfg_offset(REG_SQDAO, hwq->id)),
 		ufsmcq_readl(hba, ufshcd_mcq_cfg_offset(REG_CQDAO, hwq->id)));
-	if (ufshcd_mcq_sqe_search(hba, hwq, tag)) {
+	err = ufshcd_mcq_sqe_search(hba, hwq, tag);
+	if (err) {
 		/*
 		 * Failure. The command should not be "stuck" in SQ for
 		 * a long time which resulted in command being aborted.
 		 */
-		dev_err(hba->dev, "%s: cmd found in sq. hwq=%d, tag=%d\n",
-			__func__, hwq->id, tag);
+		dev_err(hba->dev, "%s: SQ search failed: hwq=%d tag=%d result=%d\n",
+			__func__, hwq->id, tag, err);
 		return FAILED;
 	}
 
