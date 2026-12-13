@@ -737,8 +737,11 @@ static irqreturn_t arm_smmu_context_fault(int irq, void *dev)
 	if (IS_ENABLED(CONFIG_SCSI_UFS_PANIC_ON_FATAL) &&
 	    of_machine_is_compatible("qcom,cliffs") &&
 	    cfi.cbfrsynra == 0x60 && smmu_domain->pgtbl_ops) {
+		struct io_pgtable_ops *ops = smmu_domain->pgtbl_ops;
+		struct arm_lpae_io_pgtable_walk_data walk = {};
 		phys_addr_t phys = smmu_domain->pgtbl_ops->iova_to_phys(
 			smmu_domain->pgtbl_ops, cfi.iova);
+		int walk_ret = -EOPNOTSUPP;
 
 		dev_err(smmu->dev,
 			"UFS DMA fault snapshot: sid=%#x cb=%d iova=%#lx sw_phys=%pa dir=%s fsr=%#x fsynr=%#x domain=%u stage=%u asid=%u vmid=%u\n",
@@ -757,6 +760,14 @@ static irqreturn_t arm_smmu_context_fault(int irq, void *dev)
 			smmu_domain->cfg.flush_leaf_prefer_tlbiasid,
 			smmu_domain->cfg.batch_leaf_tlbi,
 			smmu_domain->cfg.flush_walk_prefer_tlbiasid);
+		if (smmu_domain->cfg.fmt == ARM_SMMU_CTX_FMT_AARCH64 &&
+		    ops->pgtable_walk)
+			walk_ret = ops->pgtable_walk(ops, cfi.iova, &walk);
+		dev_err(smmu->dev,
+			"UFS DMA PTE: ret=%d pte0=%#llx pte1=%#llx pte2=%#llx pte3=%#llx coherent=%u quirks=%#lx\n",
+			walk_ret, walk.ptes[0], walk.ptes[1], walk.ptes[2],
+			walk.ptes[3], smmu_domain->pgtbl_info.cfg.coherent_walk,
+			smmu_domain->pgtbl_info.cfg.quirks);
 	}
 	if ((cfi.cbfrsynra & 0xff00) == 0x1000 && __ratelimit(&dsp_rs))
 		pr_err("DSP IOMMU fault cb=%d sid=%#x iova=%#lx fsr=%#x fsynr=%#x domain=%u\n",
