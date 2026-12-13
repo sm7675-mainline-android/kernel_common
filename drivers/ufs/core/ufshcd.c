@@ -2868,13 +2868,28 @@ int ufshcd_send_uic_cmd(struct ufs_hba *hba, struct uic_command *uic_cmd)
  * @lrbp:	pointer to local reference block
  * @sg_entries:	The number of sg lists actually used
  * @sg_list:	Pointer to SG list
+ *
+ * Return: 0 on success, -EINVAL if the DMA list cannot be represented.
  */
-static void ufshcd_sgl_to_prdt(struct ufs_hba *hba, struct ufshcd_lrb *lrbp, int sg_entries,
+static int ufshcd_sgl_to_prdt(struct ufs_hba *hba, struct ufshcd_lrb *lrbp, int sg_entries,
 			       struct scatterlist *sg_list)
 {
 	struct ufshcd_sg_entry *prd;
 	struct scatterlist *sg;
 	int i;
+
+	lrbp->utr_descriptor_ptr->prd_table_length = 0;
+	if (sg_entries < 0 || sg_entries > SG_ALL || (sg_entries && !sg_list))
+		return -EINVAL;
+	for_each_sg(sg_list, sg, sg_entries, i) {
+		unsigned int len = sg_dma_len(sg);
+
+		if (!len || len > SZ_256K || len % 4 || sg_dma_address(sg) % 4) {
+			dev_err(hba->dev, "Invalid DMA segment: tag=%u entry=%d addr=%pad len=%u\n",
+				lrbp->task_tag, i, &sg_dma_address(sg), len);
+			return -EINVAL;
+		}
+	}
 
 	if (sg_entries) {
 
@@ -2897,7 +2912,6 @@ static void ufshcd_sgl_to_prdt(struct ufs_hba *hba, struct ufshcd_lrb *lrbp, int
 			 * 11b to indicate Dword granularity. A value of '3'
 			 * indicates 4 bytes, '7' indicates 8 bytes, etc."
 			 */
-			WARN_ONCE(len > SZ_256K, "len = %#x\n", len);
 			prd->size = cpu_to_le32(len - 1);
 			prd->addr = cpu_to_le64(sg->dma_address);
 			prd->reserved = 0;
@@ -2906,6 +2920,7 @@ static void ufshcd_sgl_to_prdt(struct ufs_hba *hba, struct ufshcd_lrb *lrbp, int
 	} else {
 		lrbp->utr_descriptor_ptr->prd_table_length = 0;
 	}
+	return 0;
 }
 
 /**
@@ -2924,7 +2939,9 @@ static int ufshcd_map_sg(struct ufs_hba *hba, struct ufshcd_lrb *lrbp)
 	if (sg_segments < 0)
 		return sg_segments;
 
-	ufshcd_sgl_to_prdt(hba, lrbp, sg_segments, scsi_sglist(cmd));
+	err = ufshcd_sgl_to_prdt(hba, lrbp, sg_segments, scsi_sglist(cmd));
+	if (err)
+		goto out_unmap;
 
 	/*
 	 * TODO(b/160883801): remove this vendor hook in favor of the upstream
@@ -2934,12 +2951,19 @@ static int ufshcd_map_sg(struct ufs_hba *hba, struct ufshcd_lrb *lrbp)
 	err = 0;
 	trace_android_vh_ufs_fill_prdt(hba, lrbp, sg_segments, &err);
 	if (err)
-		return err;
+		goto out_unmap;
 	err = ufshcd_crypto_fill_prdt(hba, lrbp);
+	if (err)
+		goto out_unmap;
 #ifdef CONFIG_SCSI_UFS_PANIC_ON_FATAL
-	if (!err)
-		ufshcd_record_dma_map(hba, lrbp, sg_segments);
+	ufshcd_record_dma_map(hba, lrbp, sg_segments);
 #endif
+	return 0;
+
+out_unmap:
+	ufshcd_crypto_clear_prdt(hba, lrbp);
+	scsi_dma_unmap(cmd);
+	lrbp->utr_descriptor_ptr->prd_table_length = 0;
 	return err;
 }
 
@@ -8297,8 +8321,11 @@ int ufshcd_advanced_rpmb_req_handler(struct ufs_hba *hba, struct utp_upiu_req *r
 	/* Copy EHS, starting with byte32, immediately after the CDB package */
 	memcpy(lrbp->ucd_req_ptr + 1, req_ehs, sizeof(*req_ehs));
 
-	if (dir != DMA_NONE && sg_list)
-		ufshcd_sgl_to_prdt(hba, lrbp, sg_cnt, sg_list);
+	if (dir != DMA_NONE && sg_list) {
+		err = ufshcd_sgl_to_prdt(hba, lrbp, sg_cnt, sg_list);
+		if (err)
+			goto out_unlock;
+	}
 
 	memset(lrbp->ucd_rsp_ptr, 0, sizeof(struct utp_upiu_rsp));
 
@@ -8327,6 +8354,7 @@ int ufshcd_advanced_rpmb_req_handler(struct ufs_hba *hba, struct utp_upiu_req *r
 		}
 	}
 
+out_unlock:
 	ufshcd_dev_man_unlock(hba);
 
 	return err ? : result;
