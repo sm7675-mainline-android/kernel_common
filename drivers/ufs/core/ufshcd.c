@@ -2036,7 +2036,9 @@ static void ufshcd_ungate_work(struct work_struct *work)
 	}
 
 	ufshcd_hba_vreg_set_hpm(hba);
-	ufshcd_setup_clocks(hba, true);
+	ret = ufshcd_setup_clocks(hba, true);
+	if (ret && IS_ENABLED(CONFIG_SCSI_UFS_PANIC_ON_FATAL))
+		panic("UFS clock ungating failed on %s: %d", dev_name(hba->dev), ret);
 
 	ufshcd_enable_irq(hba);
 
@@ -2179,7 +2181,9 @@ static void ufshcd_gate_work(struct work_struct *work)
 
 	ufshcd_disable_irq(hba);
 
-	ufshcd_setup_clocks(hba, false);
+	ret = ufshcd_setup_clocks(hba, false);
+	if (ret && IS_ENABLED(CONFIG_SCSI_UFS_PANIC_ON_FATAL))
+		panic("UFS clock gating failed on %s: %d", dev_name(hba->dev), ret);
 
 	/* Put the host controller in low power mode if possible */
 	ufshcd_hba_vreg_set_lpm(hba);
@@ -3536,6 +3540,20 @@ retry:
 			/* successfully cleared the command, retry if needed */
 			if (ufshcd_clear_cmd(hba, lrbp->task_tag) == 0)
 				err = -EAGAIN;
+			else {
+				struct ufs_hw_queue *hwq = hba->dev_cmd_queue;
+
+				spin_lock_irqsave(&hwq->cq_lock, flags);
+				pending = !completion_done(&hba->dev_cmd.complete);
+				spin_unlock_irqrestore(&hwq->cq_lock, flags);
+				if (!pending) {
+					time_left = 1;
+					goto retry;
+				}
+				if (IS_ENABLED(CONFIG_SCSI_UFS_PANIC_ON_FATAL))
+					panic("UFS device command DMA could not be stopped on %s, tag %d",
+					      dev_name(hba->dev), lrbp->task_tag);
+			}
 			return err;
 		}
 
@@ -3581,6 +3599,9 @@ retry:
 				time_left = 1;
 				goto retry;
 			}
+			if (IS_ENABLED(CONFIG_SCSI_UFS_PANIC_ON_FATAL))
+				panic("UFS device command DMA could not be stopped on %s, tag %d",
+				      dev_name(hba->dev), lrbp->task_tag);
 		}
 	}
 
@@ -7187,6 +7208,61 @@ static inline bool ufshcd_is_saved_err_fatal(struct ufs_hba *hba)
 	       (hba->saved_err & (INT_FATAL_ERRORS | UFSHCD_UIC_HIBERN8_MASK));
 }
 
+static void ufshcd_panic_on_fatal(struct ufs_hba *hba, const char *phase)
+{
+#ifdef CONFIG_SCSI_UFS_PANIC_ON_FATAL
+	struct ufs_hba_priv *priv = to_hba_priv(hba);
+	unsigned long flags;
+	u32 saved_err, saved_uic_err;
+	bool fatal;
+	int tag;
+
+	spin_lock_irqsave(hba->host->host_lock, flags);
+	fatal = ufshcd_is_saved_err_fatal(hba);
+	saved_err = hba->saved_err;
+	saved_uic_err = hba->saved_uic_err;
+	spin_unlock_irqrestore(hba->host->host_lock, flags);
+	if (!fatal)
+		return;
+
+	dev_emerg(hba->dev,
+		  "UFS fatal snapshot: phase=%s saved_err=%#x saved_uic_err=%#x system_bus=%u controller=%u device=%u crypto=%u mcq=%u pm=%u\n",
+		  phase, saved_err, saved_uic_err,
+		  !!(saved_err & SYSTEM_BUS_FATAL_ERROR),
+		  !!(saved_err & CONTROLLER_FATAL_ERROR),
+		  !!(saved_err & DEVICE_FATAL_ERROR),
+		  !!(saved_err & CRYPTO_ENGINE_FATAL_ERROR),
+		  hba->mcq_enabled, hba->pm_op_in_progress);
+	dev_emerg(hba->dev,
+		  "UFS fatal state: state=%u power=%u link=%u clk_gate=%u tasks=%#lx outstanding=%#lx\n",
+		  hba->ufshcd_state, hba->curr_dev_pwr_mode,
+		  hba->uic_link_state, hba->clk_gating.state,
+		  hba->outstanding_tasks, hba->outstanding_reqs);
+	if ((saved_err & SYSTEM_BUS_FATAL_ERROR) && priv->dma_snapshots) {
+		for (tag = 0; tag < hba->nutrs; tag++) {
+			bool mapped;
+			int prdt_length;
+
+			spin_lock_irqsave(&priv->diag_lock, flags);
+			mapped = priv->dma_snapshots[tag].mapped_ns &&
+				 !priv->dma_snapshots[tag].unmapped_ns;
+			spin_unlock_irqrestore(&priv->diag_lock, flags);
+			if (!mapped)
+				continue;
+			prdt_length = le16_to_cpu(
+				hba->lrb[tag].utr_descriptor_ptr->prd_table_length);
+			if (hba->quirks & UFSHCD_QUIRK_PRDT_BYTE_GRAN)
+				prdt_length /= ufshcd_sg_entry_size(hba);
+			ufshcd_print_dma_snapshot(hba, tag, min_t(int, prdt_length, SG_ALL));
+		}
+	}
+	dev_emerg(hba->dev,
+		  "fatal UFS error; stopping before recovery: saved_err=%#x saved_uic_err=%#x\n",
+		  saved_err, saved_uic_err);
+	panic("UFS fatal error on %s", dev_name(hba->dev));
+#endif
+}
+
 void ufshcd_schedule_eh_work(struct ufs_hba *hba)
 {
 	lockdep_assert_held(hba->host->host_lock);
@@ -7419,6 +7495,7 @@ static void ufshcd_err_handler(struct work_struct *work)
 	int pmc_err;
 
 	hba = container_of(work, struct ufs_hba, eh_work);
+	ufshcd_panic_on_fatal(hba, "error-handler");
 
 	dev_info(hba->dev,
 		 "%s started; HBA state %s; powered %d; shutting down %d; saved_err = 0x%x; saved_uic_err = 0x%x; force_reset = %d%s\n",
@@ -7778,10 +7855,12 @@ static irqreturn_t ufshcd_check_errors(struct ufs_hba *hba, u32 intr_status)
 		hba->saved_uic_err |= hba->uic_error;
 
 		/* dump controller state before resetting */
-		if ((hba->saved_err &
+		if (!(IS_ENABLED(CONFIG_SCSI_UFS_PANIC_ON_FATAL) &&
+		      ufshcd_is_saved_err_fatal(hba)) &&
+		    ((hba->saved_err &
 		     (INT_FATAL_ERRORS | UFSHCD_UIC_HIBERN8_MASK)) ||
 		    (hba->saved_uic_err &&
-		     (hba->saved_uic_err != UFSHCD_UIC_PA_GENERIC_ERROR))) {
+		     (hba->saved_uic_err != UFSHCD_UIC_PA_GENERIC_ERROR)))) {
 			dev_err(hba->dev, "%s: saved_err 0x%x saved_uic_err 0x%x\n",
 					__func__, hba->saved_err,
 					hba->saved_uic_err);
@@ -7884,8 +7963,10 @@ static irqreturn_t ufshcd_sl_intr(struct ufs_hba *hba, u32 intr_status)
 	if (intr_status & UFSHCD_UIC_MASK)
 		retval |= ufshcd_uic_cmd_compl(hba, intr_status);
 
-	if (intr_status & UFSHCD_ERROR_MASK || hba->errors)
+	if (intr_status & UFSHCD_ERROR_MASK || hba->errors) {
 		retval |= ufshcd_check_errors(hba, intr_status);
+		ufshcd_panic_on_fatal(hba, "interrupt");
+	}
 
 	if (intr_status & UTP_TASK_REQ_COMPL)
 		retval |= ufshcd_tmc_handler(hba);
@@ -8055,9 +8136,14 @@ static int __ufshcd_issue_tm_cmd(struct ufs_hba *hba,
 		ufshcd_add_tm_upiu_trace(hba, task_tag, UFS_TM_ERR);
 		dev_err(hba->dev, "%s: task management cmd 0x%.2x timed-out\n",
 				__func__, tm_function);
-		if (ufshcd_clear_tm_cmd(hba, task_tag))
-			dev_WARN(hba->dev, "%s: unable to clear tm cmd (slot %d) after timeout\n",
-					__func__, task_tag);
+		if (ufshcd_clear_tm_cmd(hba, task_tag) && !completion_done(&wait)) {
+			if (IS_ENABLED(CONFIG_SCSI_UFS_PANIC_ON_FATAL))
+				panic("UFS task management command could not be stopped on %s, tag %d",
+				      dev_name(hba->dev), task_tag);
+			else
+				dev_WARN(hba->dev, "%s: unable to clear tm cmd (slot %d) after timeout\n",
+					 __func__, task_tag);
+		}
 		err = -ETIMEDOUT;
 	} else {
 		err = 0;
