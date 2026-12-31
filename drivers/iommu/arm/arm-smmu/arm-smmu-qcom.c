@@ -222,8 +222,15 @@ static void qcom_adreno_smmu_set_prr_addr(const void *cookie, phys_addr_t page_a
 
 static bool qcom_adreno_smmu_is_gpu_device(struct device *dev)
 {
-	struct iommu_fwspec *fwspec = dev_iommu_fwspec_get(dev);
+	struct iommu_fwspec *fwspec;
 	int i;
+
+	if (!dev)
+		return false;
+
+	fwspec = dev_iommu_fwspec_get(dev);
+	if (!fwspec)
+		return false;
 
 	/*
 	 * The GPU will always use SID 0 so that is a handy way to uniquely
@@ -352,12 +359,34 @@ static void qcom_smmu_set_actlr_dev(struct device *dev, struct arm_smmu_device *
 static int qcom_adreno_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 		struct io_pgtable_cfg *pgtbl_cfg, struct device *dev)
 {
-	const struct device_node *np = smmu_domain->smmu->dev->of_node;
-	struct arm_smmu_device *smmu = smmu_domain->smmu;
-	struct qcom_smmu *qsmmu = to_qcom_smmu(smmu);
+	const struct device_node *np;
+	struct arm_smmu_device *smmu;
+	struct qcom_smmu *qsmmu;
 	const struct of_device_id *client_match;
-	int cbndx = smmu_domain->cfg.cbndx;
+	int cbndx;
 	struct adreno_smmu_priv *priv;
+
+	if (!smmu_domain || !pgtbl_cfg || !dev || !smmu_domain->smmu) {
+		pr_err_ratelimited("qcom-adreno-smmu: invalid init context domain=%px cfg=%px dev=%px smmu=%px\n",
+				smmu_domain, pgtbl_cfg, dev,
+				smmu_domain ? smmu_domain->smmu : NULL);
+		return -EINVAL;
+	}
+
+	smmu = smmu_domain->smmu;
+	if (!smmu->dev || !smmu->impl) {
+		dev_err(dev, "qcom-adreno-smmu: incomplete SMMU state\n");
+		return -ENODEV;
+	}
+
+	np = smmu->dev->of_node;
+	qsmmu = to_qcom_smmu(smmu);
+	if (!qsmmu->data) {
+		dev_err(dev, "qcom-adreno-smmu: missing implementation data\n");
+		return -ENODEV;
+	}
+
+	cbndx = smmu_domain->cfg.cbndx;
 
 	smmu_domain->cfg.flush_walk_prefer_tlbiasid = true;
 
@@ -385,6 +414,13 @@ static int qcom_adreno_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 	 */
 
 	priv = dev_get_drvdata(dev);
+	if (!priv) {
+		dev_err_ratelimited(dev,
+				"qcom-adreno-smmu: missing KGSL private data for %pOF\n",
+				dev->of_node);
+		return -ENODEV;
+	}
+
 	priv->cookie = smmu_domain;
 	priv->get_ttbr1_cfg = qcom_adreno_smmu_get_ttbr1_cfg;
 	priv->set_ttbr0_cfg = qcom_adreno_smmu_set_ttbr0_cfg;
@@ -433,12 +469,46 @@ static const struct of_device_id qcom_smmu_client_of_match[] __maybe_unused = {
 static int qcom_smmu_init_context(struct arm_smmu_domain *smmu_domain,
 		struct io_pgtable_cfg *pgtbl_cfg, struct device *dev)
 {
-	struct arm_smmu_device *smmu = smmu_domain->smmu;
-	struct qcom_smmu *qsmmu = to_qcom_smmu(smmu);
+	struct arm_smmu_device *smmu;
+	struct qcom_smmu *qsmmu;
+	struct iommu_fwspec *fwspec;
 	const struct of_device_id *client_match;
-	int cbndx = smmu_domain->cfg.cbndx;
+	int cbndx;
+
+	if (!smmu_domain || !pgtbl_cfg || !dev || !smmu_domain->smmu) {
+		pr_err_ratelimited("qcom-smmu: invalid init context domain=%px cfg=%px dev=%px smmu=%px\n",
+				smmu_domain, pgtbl_cfg, dev,
+				smmu_domain ? smmu_domain->smmu : NULL);
+		return -EINVAL;
+	}
+
+	smmu = smmu_domain->smmu;
+	qsmmu = to_qcom_smmu(smmu);
+	if (!qsmmu->data || !smmu->dev) {
+		dev_err(dev, "qcom-smmu: incomplete implementation state\n");
+		return -ENODEV;
+	}
+
+	cbndx = smmu_domain->cfg.cbndx;
+	fwspec = dev_iommu_fwspec_get(dev);
+
+	smmu_domain->cfg.defer_s1_translation =
+		smmu_domain->stage == ARM_SMMU_DOMAIN_S1 &&
+		iommu_is_dma_domain(&smmu_domain->domain) &&
+		of_device_is_compatible(dev->of_node, "qcom,smmu_sde_unsec") &&
+		of_property_read_bool(dev->of_node, "qcom,iommu-earlymap");
 
 	smmu_domain->cfg.flush_walk_prefer_tlbiasid = true;
+	if (smmu_domain->stage == ARM_SMMU_DOMAIN_S1 &&
+	    iommu_is_dma_domain(&smmu_domain->domain) &&
+	    of_machine_is_compatible("qcom,cliffs") &&
+	    fwspec && fwspec->num_ids == 1) {
+		smmu_domain->cfg.flush_leaf_prefer_tlbiasid =
+			(fwspec->ids[0] == 0xa3 &&
+			 of_device_is_compatible(dev->of_node, "qcom,geni-se-qup")) ||
+			(fwspec->ids[0] == 0x60 &&
+			 of_device_is_compatible(dev->of_node, "qcom,ufshc"));
+	}
 
 	client_match = qsmmu->data->client_match;
 
@@ -583,8 +653,20 @@ static void qcom_smmu_write_s2cr(struct arm_smmu_device *smmu, int idx)
 
 static int qcom_smmu_def_domain_type(struct device *dev)
 {
-	const struct of_device_id *match =
-		of_match_device(qcom_smmu_client_of_match, dev);
+	const struct of_device_id *match;
+
+	/*
+	 * KGSL context-bank devices (qcom,smmu-kgsl-cb) specify
+	 * qcom,iommu-dma = "disabled" and allocate/attach their own paging
+	 * domain after installing the adreno_smmu private data. Do not give
+	 * them a default DMA domain, which would invoke
+	 * qcom_adreno_smmu_init_context() before that state exists.
+	 */
+	if (dev->of_node &&
+	    of_device_is_compatible(dev->of_node, "qcom,smmu-kgsl-cb"))
+		return IOMMU_DOMAIN_IDENTITY;
+
+	match = of_match_device(qcom_smmu_client_of_match, dev);
 
 	return match ? IOMMU_DOMAIN_IDENTITY : 0;
 }
@@ -765,6 +847,7 @@ static const struct of_device_id __maybe_unused qcom_smmu_impl_of_match[] = {
 	{ .compatible = "qcom,sm8250-smmu-500", .data = &qcom_smmu_500_impl0_data },
 	{ .compatible = "qcom,sm8350-smmu-500", .data = &qcom_smmu_500_impl0_data },
 	{ .compatible = "qcom,sm8450-smmu-500", .data = &qcom_smmu_500_impl0_data },
+	{ .compatible = "qcom,qsmmu-v500", .data = &qcom_smmu_500_impl0_data },
 	{ .compatible = "qcom,smmu-500", .data = &qcom_smmu_500_impl0_data },
 	{ }
 };

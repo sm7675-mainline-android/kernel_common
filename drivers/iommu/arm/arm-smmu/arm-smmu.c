@@ -29,12 +29,16 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_address.h>
+#include <linux/overflow.h>
 #include <linux/pci.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/qcom_scm.h>
 #include <linux/ratelimit.h>
+#include <linux/regulator/consumer.h>
 #include <linux/slab.h>
 #include <linux/string_choices.h>
+#include <soc/qcom/secure_buffer.h>
 
 #include <linux/fsl/mc.h>
 
@@ -103,13 +107,277 @@ static void arm_smmu_rpm_use_autosuspend(struct arm_smmu_device *smmu)
 	pm_runtime_use_autosuspend(smmu->dev);
 }
 
+static int arm_smmu_init_regulators(struct arm_smmu_device *smmu)
+{
+	struct device *dev = smmu->dev;
+	struct property *prop;
+	const char *name;
+	int i = 0;
+
+	if (!dev->of_node)
+		return 0;
+
+	smmu->num_vregs = of_property_count_strings(dev->of_node,
+						"qcom,regulator-names");
+	if (smmu->num_vregs < 1)
+		return 0;
+
+	smmu->vregs = devm_kcalloc(dev, smmu->num_vregs,
+				   sizeof(*smmu->vregs), GFP_KERNEL);
+	if (!smmu->vregs)
+		return -ENOMEM;
+
+	of_property_for_each_string(dev->of_node, "qcom,regulator-names",
+				    prop, name)
+		smmu->vregs[i++].supply = name;
+
+	return devm_regulator_bulk_get(dev, smmu->num_vregs, smmu->vregs);
+}
+
 static struct arm_smmu_domain *to_smmu_domain(struct iommu_domain *dom)
 {
 	return container_of(dom, struct arm_smmu_domain, domain);
 }
 
+static void arm_smmu_apply_qcom_dma_aperture(struct iommu_domain *domain,
+						struct device *dev)
+{
+	const __be32 *range;
+	u64 start, size, end;
+	struct device_node *range_np;
+	struct device_node *group_np = NULL;
+	int len, addr_cells = 1, size_cells = 1;
+
+	if (!dev->of_node)
+		return;
+
+	range_np = dev->of_node;
+	range = of_get_property(range_np, "qcom,iommu-dma-addr-pool", &len);
+	if (!range) {
+		/* Qualcomm groups keep the shared-domain aperture on the group node. */
+		group_np = of_parse_phandle(dev->of_node, "qcom,iommu-group", 0);
+		if (!group_np)
+			return;
+		range_np = group_np;
+		range = of_get_property(range_np, "qcom,iommu-dma-addr-pool", &len);
+		if (!range)
+			goto out_put_group;
+	}
+
+	if (len != 2 * sizeof(*range) ||
+	    of_property_present(range_np->parent, "#address-cells"))
+		addr_cells = of_n_addr_cells(range_np);
+	if (len != 2 * sizeof(*range) ||
+	    of_property_present(range_np->parent, "#size-cells"))
+		size_cells = of_n_size_cells(range_np);
+	if (addr_cells < 1 || addr_cells > 2 || size_cells < 1 || size_cells > 2 ||
+	    len <= 0 || len % ((addr_cells + size_cells) * sizeof(*range))) {
+		dev_warn(dev, "invalid Qualcomm DMA pool length %d on %pOF\n",
+			 len, range_np);
+		goto out_put_group;
+	}
+
+	start = of_read_number(range, addr_cells);
+	size = of_read_number(range + addr_cells, size_cells);
+	if (!size || check_add_overflow(start, size - 1, &end) ||
+	    start < domain->geometry.aperture_start ||
+	    end > domain->geometry.aperture_end) {
+		dev_warn(dev, "invalid Qualcomm DMA aperture %#llx+%#llx\n",
+			 start, size);
+		goto out_put_group;
+	}
+
+	domain->geometry.aperture_start = start;
+	domain->geometry.aperture_end = end;
+	domain->geometry.force_aperture = true;
+	dev_info(dev, "Qualcomm DMA aperture %#llx-%#llx from %pOF\n",
+		(unsigned long long)start, (unsigned long long)end, range_np);
+
+out_put_group:
+	of_node_put(group_np);
+}
+
 static struct platform_driver arm_smmu_driver;
 static const struct iommu_ops arm_smmu_ops;
+
+static bool arm_smmu_owned_domain(struct iommu_domain *domain)
+{
+	return domain && domain->owner == &arm_smmu_ops;
+}
+
+int arm_smmu_get_context_bank_nr(struct iommu_domain *domain)
+{
+	struct arm_smmu_domain *smmu_domain;
+	int ret = -EINVAL;
+
+	if (!arm_smmu_owned_domain(domain))
+		return -EINVAL;
+
+	smmu_domain = to_smmu_domain(domain);
+	mutex_lock(&smmu_domain->init_mutex);
+	if (smmu_domain->smmu)
+		ret = smmu_domain->cfg.cbndx;
+	mutex_unlock(&smmu_domain->init_mutex);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(arm_smmu_get_context_bank_nr);
+
+int arm_smmu_get_asid_nr(struct iommu_domain *domain)
+{
+	struct arm_smmu_domain *smmu_domain;
+	int ret = -EINVAL;
+
+	if (!arm_smmu_owned_domain(domain))
+		return -EINVAL;
+
+	smmu_domain = to_smmu_domain(domain);
+	mutex_lock(&smmu_domain->init_mutex);
+	if (smmu_domain->smmu)
+		ret = smmu_domain->cfg.asid;
+	mutex_unlock(&smmu_domain->init_mutex);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(arm_smmu_get_asid_nr);
+
+int arm_smmu_set_secure_vmid(struct iommu_domain *domain, enum vmid vmid)
+{
+	struct arm_smmu_domain *smmu_domain;
+	int ret = 0;
+
+	if (!arm_smmu_owned_domain(domain) || (int)vmid <= 0)
+		return -EINVAL;
+
+	smmu_domain = to_smmu_domain(domain);
+	mutex_lock(&smmu_domain->init_mutex);
+	if (smmu_domain->smmu)
+		ret = -EBUSY;
+	else
+		smmu_domain->secure_vmid = vmid;
+	mutex_unlock(&smmu_domain->init_mutex);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(arm_smmu_set_secure_vmid);
+
+int arm_smmu_set_fault_model(struct iommu_domain *domain, int fault_model)
+{
+	if (!arm_smmu_owned_domain(domain))
+		return -EINVAL;
+
+	/* Mainline arm-smmu defaults to non-stalling faults (CFCFG/HUPCF=0). */
+	return 0;
+}
+EXPORT_SYMBOL_GPL(arm_smmu_set_fault_model);
+
+int arm_smmu_skip_tlb_management(struct iommu_domain *domain, bool skip)
+{
+	if (!arm_smmu_owned_domain(domain))
+		return -EINVAL;
+
+	/* Keep normal arm-smmu TLB maintenance. */
+	return 0;
+}
+EXPORT_SYMBOL_GPL(arm_smmu_skip_tlb_management);
+
+int arm_smmu_get_mappings_configuration(struct iommu_domain *domain)
+{
+	if (!arm_smmu_owned_domain(domain))
+		return -EINVAL;
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(arm_smmu_get_mappings_configuration);
+
+static int arm_smmu_assign_secure_pgtable_page(struct page *page, u32 vmid)
+{
+	struct qcom_scm_vmperm dst_vmids[] = {
+		{ QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RW },
+		{ vmid, QCOM_SCM_PERM_READ },
+	};
+	u64 src_vmids = 1ULL << QCOM_SCM_VMID_HLOS;
+
+	return qcom_scm_assign_mem(page_to_phys(page), PAGE_SIZE,
+			&src_vmids, dst_vmids, ARRAY_SIZE(dst_vmids));
+}
+
+static int arm_smmu_unassign_secure_pgtable_page(struct page *page, u32 vmid)
+{
+	struct qcom_scm_vmperm dst_vmids[] = {
+		{ QCOM_SCM_VMID_HLOS, QCOM_SCM_PERM_RWX },
+	};
+	u64 src_vmids = (1ULL << QCOM_SCM_VMID_HLOS) | (1ULL << vmid);
+
+	return qcom_scm_assign_mem(page_to_phys(page), PAGE_SIZE,
+			&src_vmids, dst_vmids, ARRAY_SIZE(dst_vmids));
+}
+
+static void *arm_smmu_secure_pgtable_alloc(void *cookie, size_t size, gfp_t gfp)
+{
+	struct arm_smmu_domain *smmu_domain = cookie;
+	struct page *page;
+	unsigned int order, nr_pages, i;
+	void *addr;
+	u32 vmid;
+
+	if (!smmu_domain || !smmu_domain->secure_vmid ||
+	    !gfpflags_allow_blocking(gfp))
+		return NULL;
+
+	vmid = smmu_domain->secure_vmid;
+	size = PAGE_ALIGN(size);
+	order = get_order(size);
+	nr_pages = 1U << order;
+
+	page = alloc_pages(gfp | __GFP_ZERO, order);
+	if (!page)
+		return NULL;
+
+	addr = page_address(page);
+	if (!addr) {
+		__free_pages(page, order);
+		return NULL;
+	}
+
+	for (i = 0; i < nr_pages; i++) {
+		if (arm_smmu_assign_secure_pgtable_page(page + i, vmid)) {
+			if (smmu_domain->smmu)
+				dev_err_ratelimited(smmu_domain->smmu->dev,
+					"failed to share secure pgtable page with vmid %u\n",
+					vmid);
+			return NULL;
+		}
+	}
+
+	return addr;
+}
+
+static void arm_smmu_secure_pgtable_free(void *cookie, void *pages, size_t size)
+{
+	struct arm_smmu_domain *smmu_domain = cookie;
+	struct page *page;
+	unsigned int order, nr_pages, i;
+	u32 vmid;
+
+	if (!smmu_domain || !smmu_domain->secure_vmid || !pages)
+		return;
+
+	vmid = smmu_domain->secure_vmid;
+	page = virt_to_page(pages);
+	size = PAGE_ALIGN(size);
+	order = get_order(size);
+	nr_pages = 1U << order;
+
+	for (i = 0; i < nr_pages; i++) {
+		if (arm_smmu_unassign_secure_pgtable_page(page + i, vmid)) {
+			if (smmu_domain->smmu)
+				dev_warn_ratelimited(smmu_domain->smmu->dev,
+					"failed to unshare secure pgtable page from vmid %u\n",
+					vmid);
+			return;
+		}
+	}
+
+	__free_pages(page, order);
+}
 
 #ifdef CONFIG_ARM_SMMU_LEGACY_DT_BINDINGS
 static struct device_node *dev_get_dev_node(struct device *dev)
@@ -345,6 +613,13 @@ static void arm_smmu_tlb_add_page_s1(struct iommu_iotlb_gather *gather,
 				     unsigned long iova, size_t granule,
 				     void *cookie)
 {
+	struct arm_smmu_domain *smmu_domain = cookie;
+
+	if (smmu_domain->cfg.flush_leaf_prefer_tlbiasid) {
+		iommu_iotlb_gather_add_page(&smmu_domain->domain, gather, iova, granule);
+		return;
+	}
+
 	arm_smmu_tlb_inv_range_s1(iova, granule, granule, cookie,
 				  ARM_SMMU_CB_S1_TLBIVAL);
 }
@@ -576,7 +851,7 @@ static void arm_smmu_init_context_bank(struct arm_smmu_domain *smmu_domain,
 void arm_smmu_write_context_bank(struct arm_smmu_device *smmu, int idx)
 {
 	u32 reg;
-	bool stage1;
+	bool stage1, defer_s1;
 	struct arm_smmu_cb *cb = &smmu->cbs[idx];
 	struct arm_smmu_cfg *cfg = cb->cfg;
 
@@ -587,6 +862,15 @@ void arm_smmu_write_context_bank(struct arm_smmu_device *smmu, int idx)
 	}
 
 	stage1 = cfg->cbar != CBAR_TYPE_S2_TRANS;
+	defer_s1 = stage1 && cfg->defer_s1_translation;
+	if (defer_s1) {
+		reg = arm_smmu_cb_read(smmu, idx, ARM_SMMU_CB_SCTLR);
+		if (reg & ARM_SMMU_SCTLR_M) {
+			arm_smmu_cb_write(smmu, idx, ARM_SMMU_CB_SCTLR,
+					  reg & ~ARM_SMMU_SCTLR_M);
+			arm_smmu_cb_read(smmu, idx, ARM_SMMU_CB_SCTLR);
+		}
+	}
 
 	/* CBA2R */
 	if (smmu->version > ARM_SMMU_V1) {
@@ -650,7 +934,9 @@ void arm_smmu_write_context_bank(struct arm_smmu_device *smmu, int idx)
 
 	/* SCTLR */
 	reg = ARM_SMMU_SCTLR_CFIE | ARM_SMMU_SCTLR_CFRE | ARM_SMMU_SCTLR_AFE |
-	      ARM_SMMU_SCTLR_TRE | ARM_SMMU_SCTLR_M;
+	      ARM_SMMU_SCTLR_TRE;
+	if (!defer_s1)
+		reg |= ARM_SMMU_SCTLR_M;
 	if (stage1)
 		reg |= ARM_SMMU_SCTLR_S1_ASIDPNE;
 	if (IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
@@ -661,6 +947,56 @@ void arm_smmu_write_context_bank(struct arm_smmu_device *smmu, int idx)
 	else
 		arm_smmu_cb_write(smmu, idx, ARM_SMMU_CB_SCTLR, reg);
 }
+
+int arm_smmu_enable_s1_translation(struct iommu_domain *domain)
+{
+	struct arm_smmu_domain *smmu_domain = to_smmu_domain(domain);
+	struct arm_smmu_cfg *cfg = &smmu_domain->cfg;
+	struct arm_smmu_device *smmu;
+	u32 sctlr;
+	int ret;
+
+	mutex_lock(&smmu_domain->init_mutex);
+	smmu = smmu_domain->smmu;
+	if (!smmu || !smmu_domain->pgtbl_ops) {
+		ret = -ENODEV;
+		goto out_unlock;
+	}
+	if (smmu_domain->stage != ARM_SMMU_DOMAIN_S1 ||
+	    cfg->cbndx >= smmu->num_context_banks ||
+	    smmu->cbs[cfg->cbndx].cfg != cfg) {
+		ret = -EINVAL;
+		goto out_unlock;
+	}
+
+	ret = arm_smmu_rpm_get(smmu);
+	if (ret < 0)
+		goto out_unlock;
+
+	sctlr = arm_smmu_cb_read(smmu, cfg->cbndx, ARM_SMMU_CB_SCTLR);
+	if (!(sctlr & ARM_SMMU_SCTLR_M)) {
+		sctlr |= ARM_SMMU_SCTLR_M;
+		wmb();
+		if (smmu->impl && smmu->impl->write_sctlr)
+			smmu->impl->write_sctlr(smmu, cfg->cbndx, sctlr);
+		else
+			arm_smmu_cb_write(smmu, cfg->cbndx,
+					  ARM_SMMU_CB_SCTLR, sctlr);
+		sctlr = arm_smmu_cb_read(smmu, cfg->cbndx, ARM_SMMU_CB_SCTLR);
+	}
+	ret = sctlr & ARM_SMMU_SCTLR_M ? 0 : -EIO;
+	if (ret)
+		dev_err(smmu->dev, "failed to enable S1 translation cb=%u sctlr=%#x\n",
+			cfg->cbndx, sctlr);
+	else
+		cfg->defer_s1_translation = false;
+	arm_smmu_rpm_put(smmu);
+
+out_unlock:
+	mutex_unlock(&smmu_domain->init_mutex);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(arm_smmu_enable_s1_translation);
 
 static int arm_smmu_alloc_context_bank(struct arm_smmu_domain *smmu_domain,
 				       struct arm_smmu_device *smmu,
@@ -681,9 +1017,18 @@ static int arm_smmu_init_domain_context(struct arm_smmu_domain *smmu_domain,
 	struct io_pgtable_ops *pgtbl_ops;
 	struct io_pgtable_cfg pgtbl_cfg;
 	enum io_pgtable_fmt fmt;
-	struct iommu_domain *domain = &smmu_domain->domain;
-	struct arm_smmu_cfg *cfg = &smmu_domain->cfg;
+	struct iommu_domain *domain;
+	struct arm_smmu_cfg *cfg;
 	irqreturn_t (*context_fault)(int irq, void *dev);
+
+	if (!smmu_domain || !smmu || !smmu->dev || !dev) {
+		pr_err_ratelimited("arm-smmu: invalid context domain=%px smmu=%px dev=%px\n",
+				smmu_domain, smmu, dev);
+		return -EINVAL;
+	}
+
+	domain = &smmu_domain->domain;
+	cfg = &smmu_domain->cfg;
 
 	mutex_lock(&smmu_domain->init_mutex);
 	if (smmu_domain->smmu)
@@ -746,6 +1091,8 @@ static int arm_smmu_init_domain_context(struct arm_smmu_domain *smmu_domain,
 		oas = smmu->ipa_size;
 		if (cfg->fmt == ARM_SMMU_CTX_FMT_AARCH64) {
 			fmt = ARM_64_LPAE_S1;
+			if (of_property_read_bool(smmu->dev->of_node, "qcom,use-3-lvl-tables"))
+				ias = min(ias, 39UL);
 		} else if (cfg->fmt == ARM_SMMU_CTX_FMT_AARCH32_L) {
 			fmt = ARM_32_LPAE_S1;
 			ias = min(ias, 32UL);
@@ -822,6 +1169,11 @@ static int arm_smmu_init_domain_context(struct arm_smmu_domain *smmu_domain,
 	if (smmu_domain->pgtbl_quirks)
 		pgtbl_cfg.quirks |= smmu_domain->pgtbl_quirks;
 
+	if (smmu_domain->secure_vmid) {
+		pgtbl_cfg.alloc = arm_smmu_secure_pgtable_alloc;
+		pgtbl_cfg.free = arm_smmu_secure_pgtable_free;
+	}
+
 	pgtbl_ops = alloc_io_pgtable_ops(fmt, &pgtbl_cfg, smmu_domain);
 	if (!pgtbl_ops) {
 		ret = -ENOMEM;
@@ -839,6 +1191,7 @@ static int arm_smmu_init_domain_context(struct arm_smmu_domain *smmu_domain,
 	}
 
 	domain->geometry.force_aperture = true;
+	arm_smmu_apply_qcom_dma_aperture(domain, dev);
 
 	/* Initialise the context bank with our page table cfg */
 	arm_smmu_init_context_bank(smmu_domain, &pgtbl_cfg);
@@ -1321,8 +1674,10 @@ static void arm_smmu_iotlb_sync(struct iommu_domain *domain,
 		return;
 
 	arm_smmu_rpm_get(smmu);
-	if (smmu->version == ARM_SMMU_V2 ||
-	    smmu_domain->stage == ARM_SMMU_DOMAIN_S1)
+	if (smmu_domain->cfg.flush_leaf_prefer_tlbiasid && gather && gather->pgsize)
+		arm_smmu_tlb_inv_context_s1(smmu_domain);
+	else if (smmu->version == ARM_SMMU_V2 ||
+		 smmu_domain->stage == ARM_SMMU_DOMAIN_S1)
 		arm_smmu_tlb_sync_context(smmu_domain);
 	else
 		arm_smmu_tlb_sync_global(smmu);
@@ -1959,6 +2314,7 @@ static const struct of_device_id arm_smmu_of_match[] = {
 	{ .compatible = "arm,mmu-500", .data = &arm_mmu500 },
 	{ .compatible = "cavium,smmu-v2", .data = &cavium_smmuv2 },
 	{ .compatible = "nvidia,smmu-500", .data = &arm_mmu500 },
+	{ .compatible = "qcom,qsmmu-v500", .data = &arm_mmu500 },
 	{ .compatible = "qcom,smmu-v2", .data = &qcom_smmuv2 },
 	{ },
 };
@@ -2182,9 +2538,22 @@ static int arm_smmu_device_probe(struct platform_device *pdev)
 	}
 	smmu->num_clks = err;
 
-	err = clk_bulk_prepare_enable(smmu->num_clks, smmu->clks);
+	err = arm_smmu_init_regulators(smmu);
 	if (err)
 		return err;
+
+	if (smmu->num_vregs) {
+		err = regulator_bulk_enable(smmu->num_vregs, smmu->vregs);
+		if (err)
+			return err;
+	}
+
+	err = clk_bulk_prepare_enable(smmu->num_clks, smmu->clks);
+	if (err) {
+		if (smmu->num_vregs)
+			regulator_bulk_disable(smmu->num_vregs, smmu->vregs);
+		return err;
+	}
 
 	err = arm_smmu_device_cfg_probe(smmu);
 	if (err)
@@ -2243,9 +2612,11 @@ static int arm_smmu_device_probe(struct platform_device *pdev)
 	 * We want to avoid touching dev->power.lock in fastpaths unless
 	 * it's really going to do something useful - pm_runtime_enabled()
 	 * can serve as an ideal proxy for that decision. So, conditionally
-	 * enable pm_runtime.
+	 * enable pm_runtime. QCOM's non-upstream GDSC regulators are not
+	 * represented as pm_domains, so also enable runtime PM when the
+	 * SMMU has power regulators (e.g. the KGSL SMMU).
 	 */
-	if (dev->pm_domain) {
+	if (dev->pm_domain || smmu->num_vregs) {
 		pm_runtime_set_active(dev);
 		pm_runtime_enable(dev);
 		arm_smmu_rpm_use_autosuspend(smmu);
@@ -2268,8 +2639,11 @@ static void arm_smmu_device_shutdown(struct platform_device *pdev)
 
 	if (pm_runtime_enabled(smmu->dev))
 		pm_runtime_force_suspend(smmu->dev);
-	else
+	else {
 		clk_bulk_disable(smmu->num_clks, smmu->clks);
+		if (smmu->num_vregs)
+			regulator_bulk_disable(smmu->num_vregs, smmu->vregs);
+	}
 
 	clk_bulk_unprepare(smmu->num_clks, smmu->clks);
 }
@@ -2289,9 +2663,18 @@ static int __maybe_unused arm_smmu_runtime_resume(struct device *dev)
 	struct arm_smmu_device *smmu = dev_get_drvdata(dev);
 	int ret;
 
+	if (smmu->num_vregs) {
+		ret = regulator_bulk_enable(smmu->num_vregs, smmu->vregs);
+		if (ret)
+			return ret;
+	}
+
 	ret = clk_bulk_enable(smmu->num_clks, smmu->clks);
-	if (ret)
+	if (ret) {
+		if (smmu->num_vregs)
+			regulator_bulk_disable(smmu->num_vregs, smmu->vregs);
 		return ret;
+	}
 
 	arm_smmu_device_reset(smmu);
 
@@ -2303,6 +2686,8 @@ static int __maybe_unused arm_smmu_runtime_suspend(struct device *dev)
 	struct arm_smmu_device *smmu = dev_get_drvdata(dev);
 
 	clk_bulk_disable(smmu->num_clks, smmu->clks);
+	if (smmu->num_vregs)
+		regulator_bulk_disable(smmu->num_vregs, smmu->vregs);
 
 	return 0;
 }

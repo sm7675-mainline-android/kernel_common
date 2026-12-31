@@ -335,6 +335,8 @@ struct arm_smmu_device {
 	int				num_clks;
 	unsigned int			*irqs;
 	struct clk_bulk_data		*clks;
+	int				num_vregs;
+	struct regulator_bulk_data	*vregs;
 
 	spinlock_t			global_sync_lock;
 
@@ -359,6 +361,8 @@ struct arm_smmu_cfg {
 	enum arm_smmu_cbar_type		cbar;
 	enum arm_smmu_context_fmt	fmt;
 	bool				flush_walk_prefer_tlbiasid;
+	bool				flush_leaf_prefer_tlbiasid;
+	bool				defer_s1_translation;
 };
 #define ARM_SMMU_INVALID_IRPTNDX	0xff
 
@@ -379,6 +383,7 @@ struct arm_smmu_domain {
 	struct arm_smmu_device		*smmu;
 	struct io_pgtable_ops		*pgtbl_ops;
 	unsigned long			pgtbl_quirks;
+	u32				secure_vmid;
 	const struct iommu_flush_ops	*flush_ops;
 	struct arm_smmu_cfg		cfg;
 	enum arm_smmu_domain_stage	stage;
@@ -547,6 +552,7 @@ void __exit qcom_smmu_module_exit(void);
 
 void arm_smmu_write_context_bank(struct arm_smmu_device *smmu, int idx);
 int arm_mmu500_reset(struct arm_smmu_device *smmu);
+int arm_smmu_enable_s1_translation(struct iommu_domain *domain);
 
 struct arm_smmu_context_fault_info {
 	unsigned long iova;
