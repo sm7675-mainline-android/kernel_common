@@ -13,6 +13,7 @@
 #include <linux/module.h>
 #include <linux/version.h>
 #include <linux/pstore.h>
+#include <linux/splashlog.h>
 #include <linux/io.h>
 #include <linux/ioport.h>
 #include <linux/platform_device.h>
@@ -795,6 +796,10 @@ static int ramoops_probe(struct platform_device *pdev)
 			       cxt->console_size, 0);
 	if (err)
 		goto fail_init;
+	if (cxt->cprz && persistent_ram_old_size(cxt->cprz))
+		splashlog_replay_pstore_console(
+			persistent_ram_old(cxt->cprz),
+			persistent_ram_old_size(cxt->cprz));
 
 	err = ramoops_init_prz("pmsg", dev, cxt, &cxt->mprz, &paddr,
 				cxt->pmsg_size, 0);
