@@ -32,12 +32,23 @@ static const struct slim_device_id *slim_match(const struct slim_device_id *id,
 
 static int slim_device_match(struct device *dev, const struct device_driver *drv)
 {
-	struct slim_device *sbdev = to_slim_device(dev);
-	const struct slim_driver *sbdrv = to_slim_driver(drv);
+	struct slim_device *sbdev;
+	const struct slim_driver *sbdrv;
+
+	if (!dev || !drv)
+		return 0;
+
+	sbdev = to_slim_device(dev);
+	sbdrv = to_slim_driver(drv);
+	if (!sbdrv)
+		return 0;
 
 	/* Attempt an OF style match first */
 	if (of_driver_match_device(dev, drv))
 		return 1;
+
+	if (!sbdrv->id_table)
+		return 0;
 
 	return !!slim_match(sbdrv->id_table, sbdev);
 }
