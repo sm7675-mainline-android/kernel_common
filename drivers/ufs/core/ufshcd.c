@@ -2757,12 +2757,27 @@ int ufshcd_send_uic_cmd(struct ufs_hba *hba, struct uic_command *uic_cmd)
  * @sg_entries:	The number of sg lists actually used
  * @sg_list:	Pointer to SG list
  */
-static void ufshcd_sgl_to_prdt(struct ufs_hba *hba, struct ufshcd_lrb *lrbp, int sg_entries,
-			       struct scatterlist *sg_list)
+static int ufshcd_sgl_to_prdt(struct ufs_hba *hba, struct ufshcd_lrb *lrbp, int sg_entries,
+			      struct scatterlist *sg_list)
 {
 	struct ufshcd_sg_entry *prd;
 	struct scatterlist *sg;
 	int i;
+
+	lrbp->utr_descriptor_ptr->prd_table_length = 0;
+	if (sg_entries < 0 || sg_entries > SG_ALL || (sg_entries && !sg_list))
+		return -EINVAL;
+
+	for_each_sg(sg_list, sg, sg_entries, i) {
+		unsigned int len = sg_dma_len(sg);
+
+		if (!len || len > SZ_256K || len % 4 || sg_dma_address(sg) % 4) {
+			dev_err(hba->dev,
+				"Invalid DMA segment: entry=%d addr=%pad len=%u\n",
+				i, &sg_dma_address(sg), len);
+			return -EINVAL;
+		}
+	}
 
 	if (sg_entries) {
 
@@ -2785,7 +2800,6 @@ static void ufshcd_sgl_to_prdt(struct ufs_hba *hba, struct ufshcd_lrb *lrbp, int
 			 * 11b to indicate Dword granularity. A value of '3'
 			 * indicates 4 bytes, '7' indicates 8 bytes, etc."
 			 */
-			WARN_ONCE(len > SZ_256K, "len = %#x\n", len);
 			prd->size = cpu_to_le32(len - 1);
 			prd->addr = cpu_to_le64(sg->dma_address);
 			prd->reserved = 0;
@@ -2794,6 +2808,8 @@ static void ufshcd_sgl_to_prdt(struct ufs_hba *hba, struct ufshcd_lrb *lrbp, int
 	} else {
 		lrbp->utr_descriptor_ptr->prd_table_length = 0;
 	}
+
+	return 0;
 }
 
 /**
@@ -2812,7 +2828,9 @@ static int ufshcd_map_sg(struct ufs_hba *hba, struct scsi_cmnd *cmd)
 	if (sg_segments < 0)
 		return sg_segments;
 
-	ufshcd_sgl_to_prdt(hba, lrbp, sg_segments, scsi_sglist(cmd));
+	err = ufshcd_sgl_to_prdt(hba, lrbp, sg_segments, scsi_sglist(cmd));
+	if (err)
+		goto out_unmap;
 
 	/*
 	 * TODO(b/160883801): remove this vendor hook in favor of the upstream
@@ -2822,8 +2840,19 @@ static int ufshcd_map_sg(struct ufs_hba *hba, struct scsi_cmnd *cmd)
 	err = 0;
 	trace_android_vh_ufs_fill_prdt(hba, cmd, sg_segments, &err);
 	if (err)
-		return err;
-	return ufshcd_crypto_fill_prdt(hba, cmd);
+		goto out_unmap;
+
+	err = ufshcd_crypto_fill_prdt(hba, cmd);
+	if (err)
+		goto out_unmap;
+
+	return 0;
+
+out_unmap:
+	ufshcd_crypto_clear_prdt(hba, cmd);
+	scsi_dma_unmap(cmd);
+	lrbp->utr_descriptor_ptr->prd_table_length = 0;
+	return err;
 }
 
 /**
@@ -7713,14 +7742,16 @@ static int ufshcd_issue_tm_cmd(struct ufs_hba *hba, int lun_id, int task_id,
 	treq.upiu_req.input_param2 = cpu_to_be32(task_id);
 
 	err = __ufshcd_issue_tm_cmd(hba, &treq, tm_function);
-	if (err == -ETIMEDOUT)
+	if (err)
 		return err;
 
 	ocs_value = treq.header.ocs & MASK_OCS;
-	if (ocs_value != OCS_SUCCESS)
+	if (ocs_value != OCS_SUCCESS) {
 		dev_err(hba->dev, "%s: failed, ocs = 0x%x\n",
 				__func__, ocs_value);
-	else if (tm_response)
+		return -EIO;
+	}
+	if (tm_response)
 		*tm_response = be32_to_cpu(treq.upiu_rsp.output_param1) &
 				MASK_TM_SERVICE_RESP;
 	return err;
@@ -7865,13 +7896,14 @@ int ufshcd_exec_raw_upiu_cmd(struct ufs_hba *hba,
 		memcpy(&treq.upiu_req, req_upiu, sizeof(*req_upiu));
 
 		err = __ufshcd_issue_tm_cmd(hba, &treq, tm_f);
-		if (err == -ETIMEDOUT)
+		if (err)
 			break;
 
 		ocs_value = treq.header.ocs & MASK_OCS;
 		if (ocs_value != OCS_SUCCESS) {
 			dev_err(hba->dev, "%s: failed, ocs = 0x%x\n", __func__,
 				ocs_value);
+			err = -EIO;
 			break;
 		}
 
@@ -7941,8 +7973,11 @@ int ufshcd_advanced_rpmb_req_handler(struct ufs_hba *hba, struct utp_upiu_req *r
 	/* Copy EHS, starting with byte32, immediately after the CDB package */
 	memcpy(lrbp->ucd_req_ptr + 1, req_ehs, sizeof(*req_ehs));
 
-	if (dir != DMA_NONE && sg_list)
-		ufshcd_sgl_to_prdt(hba, lrbp, sg_cnt, sg_list);
+	if (dir != DMA_NONE && sg_list) {
+		err = ufshcd_sgl_to_prdt(hba, lrbp, sg_cnt, sg_list);
+		if (err)
+			goto put_dev_mgmt_cmd;
+	}
 
 	memset(lrbp->ucd_rsp_ptr, 0, sizeof(struct utp_upiu_rsp));
 
@@ -9964,8 +9999,10 @@ static int ufshcd_setup_clocks(struct ufs_hba *hba, bool on)
 out:
 	if (ret) {
 		list_for_each_entry(clki, head, list) {
-			if (!IS_ERR_OR_NULL(clki->clk) && clki->enabled)
+			if (!IS_ERR_OR_NULL(clki->clk) && clki->enabled) {
 				clk_disable_unprepare(clki->clk);
+				clki->enabled = false;
+			}
 		}
 	} else if (!ret && on && hba->clk_gating.is_initialized) {
 		scoped_guard(spinlock_irqsave, &hba->clk_gating.lock)
