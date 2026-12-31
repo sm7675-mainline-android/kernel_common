@@ -81,8 +81,8 @@ struct qcom_scm_pas_context *devm_qcom_scm_pas_context_alloc(struct device *dev,
 							     u32 pas_id,
 							     phys_addr_t mem_phys,
 							     size_t mem_size);
-int qcom_scm_pas_init_image(u32 pas_id, const void *metadata, size_t size,
-			    struct qcom_scm_pas_context *ctx);
+int qcom_scm_pas_init_image_ex(u32 pas_id, const void *metadata, size_t size,
+			       struct qcom_scm_pas_context *ctx);
 void qcom_scm_pas_metadata_release(struct qcom_scm_pas_context *ctx);
 int qcom_scm_pas_mem_setup(u32 pas_id, phys_addr_t addr, phys_addr_t size);
 int qcom_scm_pas_auth_and_reset(u32 pas_id);
@@ -119,9 +119,15 @@ bool qcom_scm_ice_available(void);
 int qcom_scm_ice_invalidate_key(u32 index);
 int qcom_scm_ice_set_key(u32 index, const u8 *key, u32 key_size,
 			 enum qcom_scm_ice_cipher cipher, u32 data_unit_size);
+int qcom_scm_ice_set_key_ce(u32 index, const u8 *key, u32 key_size,
+			 enum qcom_scm_ice_cipher cipher, u32 data_unit_size,
+			 u32 ce);
+int qcom_scm_ice_invalidate_key_ce(u32 index, u32 ce);
 bool qcom_scm_has_wrapped_key_support(void);
 int qcom_scm_derive_sw_secret(const u8 *eph_key, size_t eph_key_size,
 			      u8 *sw_secret, size_t sw_secret_size);
+int qcom_scm_derive_raw_secret(phys_addr_t paddr_key, size_t size_key,
+			       phys_addr_t paddr_secret, size_t size_secret);
 int qcom_scm_generate_ice_key(u8 *lt_key, size_t lt_key_size);
 int qcom_scm_prepare_ice_key(const u8 *lt_key, size_t lt_key_size,
 			     u8 *eph_key, size_t eph_key_size);

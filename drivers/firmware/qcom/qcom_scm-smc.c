@@ -6,13 +6,16 @@
 #include <linux/io.h>
 #include <linux/errno.h>
 #include <linux/delay.h>
+#include <linux/device.h>
 #include <linux/mutex.h>
+#include <linux/semaphore.h>
 #include <linux/slab.h>
 #include <linux/types.h>
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/firmware/qcom/qcom_tzmem.h>
 #include <linux/arm-smccc.h>
 #include <linux/dma-mapping.h>
+#include <linux/qtee_shmbridge.h>
 
 #include "qcom_scm.h"
 
@@ -28,6 +31,7 @@ struct arm_smccc_args {
 #include "qcom_scm_trace.h"
 
 static DEFINE_MUTEX(qcom_scm_lock);
+static DEFINE_SEMAPHORE(qcom_scm_sem_lock, 1);
 
 #define QCOM_SCM_EBUSY_WAIT_MS 30
 #define QCOM_SCM_EBUSY_MAX_RETRY 20
@@ -71,18 +75,40 @@ static void fill_wq_resume_args(struct arm_smccc_args *resume, u32 smc_call_ctx)
 	resume->args[2] = smc_call_ctx;
 }
 
-int scm_get_wq_ctx(u32 *wq_ctx, u32 *flags, u32 *more_pending)
+static void fill_wq_wake_ack_args(struct arm_smccc_args *wake_ack,
+				  u32 smc_call_ctx)
+{
+	memset(wake_ack->args, 0,
+	       sizeof(wake_ack->args[0]) * ARRAY_SIZE(wake_ack->args));
+
+	wake_ack->args[0] = ARM_SMCCC_CALL_VAL(ARM_SMCCC_STD_CALL,
+					ARM_SMCCC_SMC_64, ARM_SMCCC_OWNER_SIP,
+					SCM_SMC_FNID(QCOM_SCM_SVC_WAITQ, QCOM_SCM_WAITQ_ACK));
+	wake_ack->args[1] = QCOM_SCM_ARGS(1);
+	wake_ack->args[2] = smc_call_ctx;
+}
+
+int scm_get_wq_ctx(u32 *wq_ctx, u32 *flags, u32 *more_pending, bool multi_smc)
 {
 	int ret;
 	struct arm_smccc_res get_wq_res;
 	struct arm_smccc_args get_wq_ctx = {0};
+	unsigned int type = multi_smc ? ARM_SMCCC_FAST_CALL : ARM_SMCCC_STD_CALL;
 
-	get_wq_ctx.args[0] = ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,
+	/*
+	 * Multi-SMC firmware supports the non-blocking fast call.  In single
+	 * SMC mode the firmware expects the standard call, otherwise the wake
+	 * queue is never drained on this target.
+	 */
+	get_wq_ctx.args[0] = ARM_SMCCC_CALL_VAL(type,
 				ARM_SMCCC_SMC_64, ARM_SMCCC_OWNER_SIP,
 				SCM_SMC_FNID(QCOM_SCM_SVC_WAITQ, QCOM_SCM_WAITQ_GET_WQ_CTX));
 
 	/* Guaranteed to return only success or error, no WAITQ_* */
 	__scm_smc_do_quirk(&get_wq_ctx, &get_wq_res);
+	pr_debug_ratelimited("qcom_scm: WAITQ GET_WQ_CTX(%s) raw=%lu/%lu/%lu/%lu\n",
+		multi_smc ? "fast" : "std", get_wq_res.a0, get_wq_res.a1,
+		get_wq_res.a2, get_wq_res.a3);
 	ret = get_wq_res.a0;
 	if (ret)
 		return ret;
@@ -96,38 +122,54 @@ int scm_get_wq_ctx(u32 *wq_ctx, u32 *flags, u32 *more_pending)
 }
 
 static int __scm_smc_do_quirk_handle_waitq(struct device *dev, struct arm_smccc_args *waitq,
-					   struct arm_smccc_res *res)
+					   struct arm_smccc_res *res,
+					   bool allow_long_wait)
 {
 	int ret;
-	u32 wq_ctx, smc_call_ctx;
+	u32 wq_ctx, smc_call_ctx, flags;
 	struct arm_smccc_args resume;
 	struct arm_smccc_args *smc = waitq;
 
 	do {
 		__scm_smc_do_quirk(smc, res);
 
-		if (res->a0 == QCOM_SCM_WAITQ_SLEEP) {
+		if (res->a0 == QCOM_SCM_WAITQ_SLEEP ||
+		    res->a0 == QCOM_SCM_WAITQ_WAKE) {
 			wq_ctx = res->a1;
 			smc_call_ctx = res->a2;
+			flags = res->a3;
 
-			trace_scm_waitq_sleep(wq_ctx, smc_call_ctx);
-			ret = qcom_scm_wait_for_wq_completion(dev, wq_ctx);
-			if (ret)
-				return ret;
+			if (res->a0 == QCOM_SCM_WAITQ_SLEEP) {
+				trace_scm_waitq_sleep(wq_ctx, smc_call_ctx);
+				dev_info_ratelimited(dev,
+						     "WAITQ sleep: ctx=%u call_ctx=%u mode=%s\n",
+						     wq_ctx, smc_call_ctx,
+						     allow_long_wait ? "multi" : "single");
+				ret = qcom_scm_wait_for_wq_completion(dev, wq_ctx,
+								      allow_long_wait);
+				if (ret)
+					return ret;
 
-			trace_scm_waitq_resume(smc_call_ctx);
-			fill_wq_resume_args(&resume, smc_call_ctx);
+				trace_scm_waitq_resume(smc_call_ctx);
+				fill_wq_resume_args(&resume, smc_call_ctx);
+			} else {
+				qcom_scm_waitq_flag_handler(dev, wq_ctx, flags);
+				fill_wq_wake_ack_args(&resume, smc_call_ctx);
+			}
 			smc = &resume;
 		}
-	} while (res->a0 == QCOM_SCM_WAITQ_SLEEP);
+	} while (res->a0 == QCOM_SCM_WAITQ_SLEEP ||
+		 res->a0 == QCOM_SCM_WAITQ_WAKE);
 
 	return 0;
 }
 
 static int __scm_smc_do(struct device *dev, struct arm_smccc_args *smc,
-			struct arm_smccc_res *res, bool atomic)
+			struct arm_smccc_res *res, bool atomic,
+			bool multicall_allowed)
 {
 	int ret, retry_count = 0;
+	bool multi_smc_call = qcom_scm_multi_call_allow(dev, multicall_allowed);
 
 	if (atomic) {
 		__scm_smc_do_quirk(smc, res);
@@ -135,11 +177,16 @@ static int __scm_smc_do(struct device *dev, struct arm_smccc_args *smc,
 	}
 
 	do {
-		mutex_lock(&qcom_scm_lock);
+		if (!multi_smc_call)
+			mutex_lock(&qcom_scm_lock);
+		down(&qcom_scm_sem_lock);
 
-		ret = __scm_smc_do_quirk_handle_waitq(dev, smc, res);
+		ret = __scm_smc_do_quirk_handle_waitq(dev, smc, res,
+						      multi_smc_call);
 
-		mutex_unlock(&qcom_scm_lock);
+		up(&qcom_scm_sem_lock);
+		if (!multi_smc_call)
+			mutex_unlock(&qcom_scm_lock);
 
 		if (ret)
 			return ret;
@@ -154,6 +201,11 @@ static int __scm_smc_do(struct device *dev, struct arm_smccc_args *smc,
 	return 0;
 }
 
+void qcom_scm_set_call_ctx_count(unsigned int count)
+{
+	sema_init(&qcom_scm_sem_lock, count ? count : 1);
+}
+
 
 int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
 		   enum qcom_scm_convention qcom_convention,
@@ -161,7 +213,11 @@ int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
 {
 	int arglen = desc->arginfo & 0xf;
 	int i, ret;
-	void *args_virt __free(qcom_tzmem) = NULL;
+	void *tzm_virt __free(qcom_tzmem) = NULL;
+	void *args_virt = NULL;
+	bool use_shmbridge = false;
+	phys_addr_t shm_paddr = 0;
+	struct qtee_shm shm = { };
 	gfp_t flag = atomic ? GFP_ATOMIC : GFP_KERNEL;
 	u32 smccc_call_type = atomic ? ARM_SMCCC_FAST_CALL : ARM_SMCCC_STD_CALL;
 	u32 qcom_smccc_convention = (qcom_convention == SMC_CONVENTION_ARM_32) ?
@@ -179,16 +235,30 @@ int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
 		smc.args[i + SCM_SMC_FIRST_REG_IDX] = desc->args[i];
 
 	if (unlikely(arglen > SCM_SMC_N_REG_ARGS)) {
-		struct qcom_tzmem_pool *mempool = qcom_scm_get_tzmem_pool();
+		struct qcom_tzmem_pool *mempool;
 
-		if (!mempool)
-			return -EINVAL;
+		/* With SHM bridge enabled, firmware requires registered memory. */
+		if (qtee_shmbridge_is_enabled()) {
+			ret = qtee_shmbridge_allocate_shm(
+					SCM_SMC_N_EXT_ARGS * sizeof(u64), &shm);
+			if (ret)
+				return ret;
+			args_virt = shm.vaddr;
+			shm_paddr = shm.paddr;
+			use_shmbridge = true;
+		} else {
+			mempool = qcom_scm_get_tzmem_pool();
+			if (!mempool)
+				return -EINVAL;
 
-		args_virt = qcom_tzmem_alloc(mempool,
-					     SCM_SMC_N_EXT_ARGS * sizeof(u64),
-					     flag);
-		if (!args_virt)
-			return -ENOMEM;
+			tzm_virt = qcom_tzmem_alloc(mempool,
+						     SCM_SMC_N_EXT_ARGS * sizeof(u64),
+						     flag);
+			if (!tzm_virt)
+				return -ENOMEM;
+			args_virt = tzm_virt;
+			shm_paddr = qcom_tzmem_to_phys(tzm_virt);
+		}
 
 		if (qcom_smccc_convention == ARM_SMCCC_SMC_32) {
 			__le32 *args = args_virt;
@@ -204,10 +274,19 @@ int __scm_smc_call(struct device *dev, const struct qcom_scm_desc *desc,
 						      SCM_SMC_FIRST_EXT_IDX]);
 		}
 
-		smc.args[SCM_SMC_LAST_REG_IDX] = qcom_tzmem_to_phys(args_virt);
+		if (use_shmbridge)
+			qtee_shmbridge_flush_shm_buf(&shm);
+
+		smc.args[SCM_SMC_LAST_REG_IDX] = shm_paddr;
 	}
 
-	ret = __scm_smc_do(dev, &smc, &smc_res, atomic);
+	ret = __scm_smc_do(dev, &smc, &smc_res, atomic,
+			   desc->multicall_allowed);
+
+	if (use_shmbridge) {
+		qtee_shmbridge_inv_shm_buf(&shm);
+		qtee_shmbridge_free_shm(&shm);
+	}
 
 	trace_scm_smc_done(ret, smc.args[0], &smc_res);
 
