@@ -1090,14 +1090,20 @@ unroll_preparation:
 static int rproc_start_subdevices(struct rproc *rproc)
 {
 	struct rproc_subdev *subdev;
+	unsigned int index = 0;
 	int ret;
 
 	list_for_each_entry(subdev, &rproc->subdevs, node) {
 		if (subdev->start) {
 			ret = subdev->start(subdev);
-			if (ret)
+			if (ret) {
+				dev_err(&rproc->dev,
+					"subdevice %u start callback %ps failed: %d\n",
+					index, subdev->start, ret);
 				goto unroll_registration;
+			}
 		}
+		index++;
 	}
 
 	rproc->subdevs_started = true;

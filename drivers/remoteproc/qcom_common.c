@@ -216,15 +216,26 @@ EXPORT_SYMBOL_GPL(qcom_minidump);
 static int glink_subdev_start(struct rproc_subdev *subdev)
 {
 	struct qcom_rproc_glink *glink = to_glink_subdev(subdev);
+	int ret;
 
 	glink->edge = qcom_glink_smem_register(glink->dev, glink->node);
+	ret = PTR_ERR_OR_ZERO(glink->edge);
+	if (ret)
+		dev_err(glink->dev, "GLINK edge %pOF start failed: %d\n",
+			glink->node, ret);
 
-	return PTR_ERR_OR_ZERO(glink->edge);
+	if (ret)
+		return ret;
+
+	return 0;
 }
 
 static void glink_subdev_stop(struct rproc_subdev *subdev, bool crashed)
 {
 	struct qcom_rproc_glink *glink = to_glink_subdev(subdev);
+
+	if (!glink->edge)
+		return;
 
 	qcom_glink_smem_unregister(glink->edge);
 	glink->edge = NULL;
@@ -329,10 +340,15 @@ EXPORT_SYMBOL_GPL(qcom_register_dump_segments);
 static int smd_subdev_start(struct rproc_subdev *subdev)
 {
 	struct qcom_rproc_subdev *smd = to_smd_subdev(subdev);
+	int ret;
 
 	smd->edge = qcom_smd_register_edge(smd->dev, smd->node);
+	ret = PTR_ERR_OR_ZERO(smd->edge);
+	if (ret)
+		dev_err(smd->dev, "SMD edge %pOF start failed: %d\n",
+			smd->node, ret);
 
-	return PTR_ERR_OR_ZERO(smd->edge);
+	return ret;
 }
 
 static void smd_subdev_stop(struct rproc_subdev *subdev, bool crashed)

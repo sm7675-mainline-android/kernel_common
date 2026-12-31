@@ -80,6 +80,11 @@ int qcom_q6v5_prepare(struct qcom_q6v5 *q6v5)
 {
 	int ret;
 
+	dev_info(q6v5->dev,
+		 "q6v5 prepare begin: rproc=%s ready=%d fatal=%d wdog=%d handover=%d running=%u\n",
+		 q6v5->rproc->name, q6v5->ready_irq, q6v5->fatal_irq,
+		 q6v5->wdog_irq, q6v5->handover_irq, q6v5->running);
+
 	ret = icc_set_bw(q6v5->path, 0, UINT_MAX);
 	if (ret < 0) {
 		dev_err(q6v5->dev, "failed to set bandwidth request\n");
@@ -99,6 +104,8 @@ int qcom_q6v5_prepare(struct qcom_q6v5 *q6v5)
 	q6v5->handover_issued = false;
 
 	q6v5_handover_irq_enable(q6v5);
+	dev_info(q6v5->dev, "q6v5 prepare complete: rproc=%s running=%u\n",
+		 q6v5->rproc->name, q6v5->running);
 
 	return 0;
 }
@@ -142,6 +149,8 @@ static irqreturn_t q6v5_wdog_interrupt(int irq, void *data)
 		dev_err(q6v5->dev, "watchdog without message\n");
 
 	q6v5->running = false;
+	dev_err(q6v5->dev, "q6v5 watchdog IRQ: rproc=%s irq=%d state=%u\n",
+		q6v5->rproc->name, irq, q6v5->rproc->state);
 	rproc_report_crash(q6v5->rproc, RPROC_WATCHDOG);
 
 	return IRQ_HANDLED;
@@ -163,6 +172,8 @@ static irqreturn_t q6v5_fatal_interrupt(int irq, void *data)
 		dev_err(q6v5->dev, "fatal error without message\n");
 
 	q6v5->running = false;
+	dev_err(q6v5->dev, "q6v5 fatal IRQ: rproc=%s irq=%d state=%u\n",
+		q6v5->rproc->name, irq, q6v5->rproc->state);
 	rproc_report_crash(q6v5->rproc, RPROC_FATAL_ERROR);
 
 	return IRQ_HANDLED;
@@ -172,6 +183,8 @@ static irqreturn_t q6v5_ready_interrupt(int irq, void *data)
 {
 	struct qcom_q6v5 *q6v5 = data;
 
+	dev_info(q6v5->dev, "q6v5 ready IRQ: rproc=%s irq=%d running=%u\n",
+		 q6v5->rproc->name, irq, q6v5->running);
 	complete(&q6v5->start_done);
 
 	return IRQ_HANDLED;
@@ -191,6 +204,10 @@ int qcom_q6v5_wait_for_start(struct qcom_q6v5 *q6v5, int timeout)
 	int ret;
 
 	ret = wait_for_completion_timeout(&q6v5->start_done, timeout);
+	dev_info(q6v5->dev,
+		 "q6v5 wait start: rproc=%s ret=%d running=%u state=%u\n",
+		 q6v5->rproc->name, ret ? 0 : -ETIMEDOUT, q6v5->running,
+		 q6v5->rproc->state);
 	return !ret ? -ETIMEDOUT : 0;
 }
 EXPORT_SYMBOL_GPL(qcom_q6v5_wait_for_start);
@@ -200,7 +217,6 @@ static irqreturn_t q6v5_handover_interrupt(int irq, void *data)
 	struct qcom_q6v5 *q6v5 = data;
 
 	q6v5->handover_issued = true;
-
 	q6v5_handover_irq_disable(q6v5, false);
 
 	if (q6v5->handover)

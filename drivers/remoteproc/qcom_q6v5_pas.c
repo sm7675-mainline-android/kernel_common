@@ -280,12 +280,23 @@ static int qcom_pas_map_carveout(struct rproc *rproc, phys_addr_t mem_phys, size
 static int qcom_pas_start(struct rproc *rproc)
 {
 	struct qcom_pas *pas = rproc->priv;
+	const char *stage = "prepare";
 	int ret;
 
+	dev_info(pas->dev,
+		 "PAS start begin: rproc=%s state=%d pas_id=%u fw=%s mem=%pa+%zx dtb_pas_id=%u\n",
+		 rproc->name, rproc->state, pas->pas_id, rproc->firmware,
+		 &pas->mem_phys, pas->mem_size, pas->dtb_pas_id);
 	ret = qcom_q6v5_prepare(&pas->q6v5);
-	if (ret)
+	if (ret) {
+		dev_err(pas->dev,
+			"PAS start failed: rproc=%s stage=%s ret=%d state=%d pas_id=%u fw=%s\n",
+			rproc->name, stage, ret, rproc->state, pas->pas_id,
+			rproc->firmware);
 		return ret;
+	}
 
+	stage = "proxy-power-domains";
 	ret = qcom_pas_pds_enable(pas, pas->proxy_pds, pas->proxy_pd_count);
 	if (ret < 0)
 		goto disable_irqs;
@@ -311,11 +322,15 @@ static int qcom_pas_start(struct rproc *rproc)
 	}
 
 	if (pas->dtb_pas_id) {
+		stage = "dtb-carveout-map";
 		ret = qcom_pas_map_carveout(rproc, pas->dtb_mem_phys, pas->dtb_mem_size);
 		if (ret)
 			goto disable_px_supply;
 
+		stage = "dtb-pas-auth";
 		ret = qcom_pas_prepare_and_auth_reset(pas->dtb_pas_ctx);
+		dev_info(pas->dev, "PAS stage=%s ret=%d pas_id=%u\n",
+			 stage, ret, pas->dtb_pas_id);
 		if (ret) {
 			dev_err(pas->dev,
 				"failed to authenticate dtb image and release reset\n");
@@ -323,6 +338,7 @@ static int qcom_pas_start(struct rproc *rproc)
 		}
 	}
 
+	stage = "firmware-load";
 	ret = qcom_mdt_pas_load(pas->pas_ctx, pas->firmware, rproc->firmware,
 				&pas->mem_reloc);
 	if (ret)
@@ -330,17 +346,22 @@ static int qcom_pas_start(struct rproc *rproc)
 
 	qcom_pil_info_store(pas->info_name, pas->mem_phys, pas->mem_size);
 
+	stage = "firmware-carveout-map";
 	ret = qcom_pas_map_carveout(rproc, pas->mem_phys, pas->mem_size);
 	if (ret)
 		goto release_pas_metadata;
 
+	stage = "pas-auth-reset";
 	ret = qcom_pas_prepare_and_auth_reset(pas->pas_ctx);
+	dev_info(pas->dev, "PAS stage=%s ret=%d pas_id=%u\n",
+		 stage, ret, pas->pas_id);
 	if (ret) {
 		dev_err(pas->dev,
 			"failed to authenticate image and release reset\n");
 		goto unmap_carveout;
 	}
 
+	stage = "q6-start-event";
 	ret = qcom_q6v5_wait_for_start(&pas->q6v5, msecs_to_jiffies(5000));
 	if (ret == -ETIMEDOUT) {
 		dev_err(pas->dev, "start timed out\n");
@@ -351,6 +372,8 @@ static int qcom_pas_start(struct rproc *rproc)
 	qcom_pas_metadata_release(pas->pas_ctx);
 	if (pas->dtb_pas_id)
 		qcom_pas_metadata_release(pas->dtb_pas_ctx);
+	dev_info(pas->dev, "PAS start complete: rproc=%s state=%d pas_id=%u\n",
+		 rproc->name, rproc->state, pas->pas_id);
 
 	/* firmware is used to pass reference from qcom_pas_start(), drop it now */
 	pas->firmware = NULL;
@@ -380,6 +403,10 @@ disable_xo_clk:
 disable_proxy_pds:
 	qcom_pas_pds_disable(pas, pas->proxy_pds, pas->proxy_pd_count);
 disable_irqs:
+	dev_err(pas->dev,
+		"PAS start failed: rproc=%s stage=%s ret=%d state=%d pas_id=%u fw=%s mem=%pa+%zx dtb_pas_id=%u\n",
+		rproc->name, stage, ret, rproc->state, pas->pas_id,
+		rproc->firmware, &pas->mem_phys, pas->mem_size, pas->dtb_pas_id);
 	qcom_q6v5_unprepare(&pas->q6v5);
 
 	/* firmware is used to pass reference from qcom_pas_start(), drop it now */
@@ -408,6 +435,8 @@ static int qcom_pas_stop(struct rproc *rproc)
 	int dtb_ret;
 	int ret;
 
+	dev_info(pas->dev, "PAS stop begin: rproc=%s state=%d pas_id=%u\n",
+		 rproc->name, rproc->state, pas->pas_id);
 	ret = qcom_q6v5_request_stop(&pas->q6v5, pas->sysmon);
 	if (ret == -ETIMEDOUT)
 		dev_err(pas->dev, "timed out on wait\n");
@@ -438,6 +467,8 @@ static int qcom_pas_stop(struct rproc *rproc)
 
 	if (pas->smem_host_id)
 		ret = qcom_smem_bust_hwspin_lock_by_host(pas->smem_host_id);
+	dev_info(pas->dev, "PAS stop complete: rproc=%s state=%d pas_id=%u ret=%d\n",
+		 rproc->name, rproc->state, pas->pas_id, ret);
 
 	return ret;
 }
