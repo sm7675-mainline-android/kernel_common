@@ -236,9 +236,15 @@ int qcom_icc_rpmh_probe(struct platform_device *pdev)
 	size_t num_nodes, i, j;
 	int ret;
 
+	dev_info(dev, "7.3dbg:icc-rpmh: probe begin\n");
+
 	desc = of_device_get_match_data(dev);
-	if (!desc)
+	if (!desc) {
+		dev_info(dev, "7.3dbg:icc-rpmh: no match data\n");
 		return -EINVAL;
+	}
+	dev_info(dev, "7.3dbg:icc-rpmh: desc nodes=%zu bcms=%zu config=%d\n",
+		 desc->num_nodes, desc->num_bcms, !!desc->config);
 
 	qnodes = desc->nodes;
 	num_nodes = desc->num_nodes;
@@ -269,8 +275,12 @@ int qcom_icc_rpmh_probe(struct platform_device *pdev)
 	qp->num_nodes = desc->num_nodes;
 
 	qp->voter = of_bcm_voter_get(qp->dev, NULL);
-	if (IS_ERR(qp->voter))
+	if (IS_ERR(qp->voter)) {
+		dev_info(dev, "7.3dbg:icc-rpmh: BCM voter get failed ret=%ld\n",
+			 PTR_ERR(qp->voter));
 		return PTR_ERR(qp->voter);
+	}
+	dev_info(dev, "7.3dbg:icc-rpmh: BCM voter acquired\n");
 
 	for (i = 0; i < qp->num_bcms; i++)
 		qcom_icc_bcm_init(qp->bcms[i], dev);
@@ -286,11 +296,15 @@ int qcom_icc_rpmh_probe(struct platform_device *pdev)
 		node = qn->node;
 		if (IS_ERR(node)) {
 			ret = PTR_ERR(node);
+			dev_info(dev, "7.3dbg:icc-rpmh: node create failed index=%zu ret=%d\n",
+				 i, ret);
 			goto err_remove_nodes;
 		}
 
 		ret = icc_node_set_name(node, provider, qn->name);
 		if (ret) {
+			dev_info(dev, "7.3dbg:icc-rpmh: node name failed index=%zu ret=%d\n",
+				 i, ret);
 			icc_node_destroy(node->id);
 			goto err_remove_nodes;
 		}
@@ -324,8 +338,10 @@ int qcom_icc_rpmh_probe(struct platform_device *pdev)
 		}
 
 		qp->num_clks = devm_clk_bulk_get_all(qp->dev, &qp->clks);
-		if (qp->num_clks == -EPROBE_DEFER)
+		if (qp->num_clks == -EPROBE_DEFER) {
+			dev_info(dev, "7.3dbg:icc-rpmh: QoS clocks deferred\n");
 			return dev_err_probe(dev, qp->num_clks, "Failed to get QoS clocks\n");
+		}
 
 		if (qp->num_clks < 0 || (!qp->num_clks && desc->qos_requires_clocks)) {
 			dev_info(dev, "Skipping QoS, failed to get clk: %d\n", qp->num_clks);
@@ -339,17 +355,24 @@ int qcom_icc_rpmh_probe(struct platform_device *pdev)
 
 skip_qos_config:
 	ret = icc_provider_register(provider);
-	if (ret)
+	if (ret) {
+		dev_info(dev, "7.3dbg:icc-rpmh: provider register failed ret=%d\n", ret);
 		goto err_remove_nodes;
+	}
+	dev_info(dev, "7.3dbg:icc-rpmh: provider registered\n");
 
 	platform_set_drvdata(pdev, qp);
 
 	/* Populate child NoC devices if any */
 	if (of_get_child_count(dev->of_node) > 0) {
 		ret = of_platform_populate(dev->of_node, NULL, NULL, dev);
-		if (ret)
+		if (ret) {
+			dev_info(dev, "7.3dbg:icc-rpmh: child populate failed ret=%d\n", ret);
 			goto err_deregister_provider;
+		}
 	}
+
+	dev_info(dev, "7.3dbg:icc-rpmh: probe complete\n");
 
 	return 0;
 

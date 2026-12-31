@@ -478,18 +478,19 @@ EXPORT_SYMBOL_GPL(devm_of_icc_get_by_index);
  * Return: icc_path pointer on success or ERR_PTR() on error. NULL is returned
  * when the API is disabled or the "interconnects" DT property is missing.
  */
-struct icc_path *of_icc_get_by_index(struct device *dev, int idx)
+static struct icc_path *of_icc_get_by_index_node(struct device *dev,
+						 struct device_node *np, int idx)
 {
 	struct icc_path *path;
 	struct icc_node_data *src_data, *dst_data;
-	struct device_node *np;
 	struct of_phandle_args src_args, dst_args;
 	int ret;
 
-	if (!dev || !dev->of_node)
-		return ERR_PTR(-ENODEV);
+	dev_info(dev, "7.3dbg:icc: lookup consumer=%s idx=%d\n",
+		 dev_name(dev), idx);
 
-	np = dev->of_node;
+	if (!dev || !np)
+		return ERR_PTR(-ENODEV);
 
 	/*
 	 * When the consumer DT node do not have "interconnects" property
@@ -506,33 +507,42 @@ struct icc_path *of_icc_get_by_index(struct device *dev, int idx)
 	ret = of_parse_phandle_with_args(np, "interconnects",
 					 "#interconnect-cells", idx * 2,
 					 &src_args);
-	if (ret)
+	if (ret) {
+		dev_info(dev, "7.3dbg:icc: parse src idx=%d failed ret=%d\n", idx, ret);
 		return ERR_PTR(ret);
-
-	of_node_put(src_args.np);
+	}
 
 	ret = of_parse_phandle_with_args(np, "interconnects",
 					 "#interconnect-cells", idx * 2 + 1,
 					 &dst_args);
-	if (ret)
+	if (ret) {
+		dev_info(dev, "7.3dbg:icc: parse dst idx=%d failed ret=%d\n", idx, ret);
+		of_node_put(src_args.np);
 		return ERR_PTR(ret);
-
-	of_node_put(dst_args.np);
+	}
 
 	src_data = of_icc_get_from_provider(&src_args);
-
 	if (IS_ERR(src_data)) {
+		dev_info(dev, "7.3dbg:icc: src provider=%pOF ret=%ld\n",
+			 src_args.np, PTR_ERR(src_data));
+		of_node_put(src_args.np);
+		of_node_put(dst_args.np);
 		dev_err_probe(dev, PTR_ERR(src_data), "error finding src node\n");
 		return ERR_CAST(src_data);
 	}
 
 	dst_data = of_icc_get_from_provider(&dst_args);
-
 	if (IS_ERR(dst_data)) {
+		dev_info(dev, "7.3dbg:icc: dst provider=%pOF ret=%ld\n",
+			 dst_args.np, PTR_ERR(dst_data));
+		of_node_put(src_args.np);
+		of_node_put(dst_args.np);
 		dev_err_probe(dev, PTR_ERR(dst_data), "error finding dst node\n");
 		kfree(src_data);
 		return ERR_CAST(dst_data);
 	}
+	of_node_put(src_args.np);
+	of_node_put(dst_args.np);
 
 	mutex_lock(&icc_lock);
 	path = path_find(dev, src_data->node, dst_data->node);
@@ -541,6 +551,8 @@ struct icc_path *of_icc_get_by_index(struct device *dev, int idx)
 		dev_err(dev, "%s: invalid path=%ld\n", __func__, PTR_ERR(path));
 		goto free_icc_data;
 	}
+	dev_info(dev, "7.3dbg:icc: path ready idx=%d src=%s dst=%s\n", idx,
+		 src_data->node->name, dst_data->node->name);
 
 	if (src_data->tag && src_data->tag == dst_data->tag)
 		icc_set_tag(path, src_data->tag);
@@ -557,7 +569,34 @@ free_icc_data:
 	kfree(dst_data);
 	return path;
 }
+
+struct icc_path *of_icc_get_by_index(struct device *dev, int idx)
+{
+	if (!dev)
+		return ERR_PTR(-ENODEV);
+
+	return of_icc_get_by_index_node(dev, dev->of_node, idx);
+}
 EXPORT_SYMBOL_GPL(of_icc_get_by_index);
+
+struct icc_path *of_icc_get_by_node(struct device *dev, struct device_node *np,
+				    const char *name)
+{
+	int idx;
+
+	if (!dev || !np)
+		return ERR_PTR(-ENODEV);
+
+	if (!of_property_present(np, "interconnects"))
+		return NULL;
+
+	idx = of_property_match_string(np, "interconnect-names", name);
+	if (idx < 0)
+		return ERR_PTR(idx);
+
+	return of_icc_get_by_index_node(dev, np, idx);
+}
+EXPORT_SYMBOL_GPL(of_icc_get_by_node);
 
 /**
  * of_icc_get() - get a path handle from a DT node based on name
@@ -598,8 +637,11 @@ struct icc_path *of_icc_get(struct device *dev, const char *name)
 	 */
 	if (name) {
 		idx = of_property_match_string(np, "interconnect-names", name);
-		if (idx < 0)
+		if (idx < 0) {
+			dev_info(dev, "7.3dbg:icc: name=%s not found ret=%d\n", name, idx);
 			return ERR_PTR(idx);
+		}
+		dev_info(dev, "7.3dbg:icc: name=%s idx=%d\n", name, idx);
 	}
 
 	return of_icc_get_by_index(dev, idx);
