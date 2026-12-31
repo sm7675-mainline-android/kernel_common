@@ -19,6 +19,7 @@
 #include <linux/xarray.h>
 
 #include <linux/firmware/qcom/qcom_scm.h>
+#include <linux/qtee_shmbridge.h>
 
 #include <soc/qcom/ice.h>
 
@@ -93,13 +94,26 @@ union crypto_cfg {
 #define QCOM_ICE_REG_HWKM_BANK0_BBAC_3		(HWKM_OFFSET + 0x500C)
 #define QCOM_ICE_REG_HWKM_BANK0_BBAC_4		(HWKM_OFFSET + 0x5010)
 
+#define QCOM_ICE_UFS_CE				0
+
+/* Vendor UFS ICE/HWKM binding used by SM7675. */
+#define QTI_HWKM_ICE_RG_IPCAT_VERSION		0x0000
+#define QTI_HWKM_ICE_RG_TZ_TPKEY_RECEIVE_STATUS	0x1020
+#define QTI_HWKM_SLOT_OFFSET_V1			10
+
 #define qcom_ice_writel(engine, val, reg)	\
 	writel((val), (engine)->base + (reg))
 
 #define qcom_ice_readl(engine, reg)	\
 	readl((engine)->base + (reg))
 
-static bool qcom_ice_use_wrapped_keys;
+#define qcom_ice_hwkm_writel(engine, val, reg)	\
+	writel((val), (engine)->hwkm_base + ((reg) - HWKM_OFFSET))
+
+#define qcom_ice_hwkm_readl(engine, reg)	\
+	readl((engine)->hwkm_base + ((reg) - HWKM_OFFSET))
+
+static bool qcom_ice_use_wrapped_keys = true;
 module_param_named(use_wrapped_keys, qcom_ice_use_wrapped_keys, bool, 0660);
 MODULE_PARM_DESC(use_wrapped_keys,
 		 "Support wrapped keys instead of raw keys, if available on the platform");
@@ -107,16 +121,35 @@ MODULE_PARM_DESC(use_wrapped_keys,
 struct qcom_ice {
 	struct device *dev;
 	void __iomem *base;
+	void __iomem *hwkm_base;
 
 	struct clk *core_clk;
 	struct clk *iface_clk;
 	bool use_hwkm;
 	bool hwkm_init_complete;
+	bool hwkm_initialized_once;
+	bool hwkm_key_programmed;
+	int hwkm_error;
 	u8 hwkm_version;
+	bool vendor_ce;
+	u8 cap_idx;
 };
+
+struct ice_mmio_data {
+	void __iomem *ice_base_mmio;
+	void __iomem *ice_hwkm_mmio;
+};
+
+extern int qti_hwkm_init(const struct ice_mmio_data *mmio_data);
 
 static DEFINE_XARRAY(ice_handles);
 static DEFINE_MUTEX(ice_mutex);
+
+void qcom_ice_set_cap_idx(struct qcom_ice *ice, u8 cap_idx)
+{
+	ice->cap_idx = cap_idx;
+}
+EXPORT_SYMBOL_GPL(qcom_ice_set_cap_idx);
 
 static bool qcom_ice_check_supported(struct qcom_ice *ice)
 {
@@ -176,7 +209,8 @@ static bool qcom_ice_check_supported(struct qcom_ice *ice)
 	 * advertise support for raw keys or wrapped keys, HWKM cannot be used
 	 * unconditionally.  A module parameter is used to opt into using it.
 	 */
-	if (ice->hwkm_version && qcom_scm_has_wrapped_key_support()) {
+	if (ice->hwkm_version &&
+	    (qcom_scm_has_wrapped_key_support() || qcom_ice_use_wrapped_keys)) {
 		if (qcom_ice_use_wrapped_keys) {
 			dev_info(dev, "Using HWKM. Supporting wrapped keys only.\n");
 			ice->use_hwkm = true;
@@ -240,8 +274,8 @@ static int qcom_ice_wait_bist_status(struct qcom_ice *ice)
 		return err;
 	}
 
-	if (ice->use_hwkm &&
-	    qcom_ice_readl(ice, QCOM_ICE_REG_HWKM_TZ_KM_STATUS) !=
+	if (ice->use_hwkm && ice->hwkm_init_complete &&
+	    qcom_ice_hwkm_readl(ice, QCOM_ICE_REG_HWKM_TZ_KM_STATUS) !=
 	    (QCOM_ICE_HWKM_KT_CLEAR_DONE |
 	     QCOM_ICE_HWKM_BOOT_CMD_LIST0_DONE |
 	     QCOM_ICE_HWKM_BOOT_CMD_LIST1_DONE |
@@ -256,12 +290,12 @@ static int qcom_ice_wait_bist_status(struct qcom_ice *ice)
 	return 0;
 }
 
-static void qcom_ice_hwkm_init(struct qcom_ice *ice)
+static int qcom_ice_hwkm_init(struct qcom_ice *ice)
 {
 	u32 regval;
 
 	if (!ice->use_hwkm)
-		return;
+		return 0;
 
 	BUILD_BUG_ON(QCOM_ICE_HWKM_MAX_WRAPPED_KEY_SIZE >
 		     BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE);
@@ -271,41 +305,63 @@ static void qcom_ice_hwkm_init(struct qcom_ice *ice)
 	 *
 	 * Put ICE in HWKM mode.  ICE defaults to legacy mode.
 	 */
+	if (ice->vendor_ce) {
+		struct ice_mmio_data mmio_data = {
+			.ice_base_mmio = ice->base,
+			.ice_hwkm_mmio = ice->hwkm_base,
+		};
+		int ret = qti_hwkm_init(&mmio_data);
+
+		if (ret) {
+			dev_err(ice->dev, "qti_hwkm_init failed: %d\n", ret);
+			return ret;
+		}
+		ice->hwkm_init_complete = true;
+		ice->hwkm_initialized_once = true;
+		return 0;
+	}
+
 	if (ice->hwkm_version == QCOM_ICE_HWKM_V2) {
 		regval = qcom_ice_readl(ice, QCOM_ICE_REG_CONTROL);
 		regval &= ~QCOM_ICE_LEGACY_MODE_ENABLED;
 		qcom_ice_writel(ice, regval, QCOM_ICE_REG_CONTROL);
 	} else if (ice->hwkm_version == QCOM_ICE_HWKM_V1) {
-		regval = qcom_ice_readl(ice, QCOM_ICE_REG_HWKM_TZ_KM_CTL);
+		regval = qcom_ice_hwkm_readl(ice, QCOM_ICE_REG_HWKM_TZ_KM_CTL);
 		regval &= ~QCOM_ICE_HWKM_ICE_LEGACY_MODE_ENABLED;
-		qcom_ice_writel(ice, regval, QCOM_ICE_REG_HWKM_TZ_KM_CTL);
+		qcom_ice_hwkm_writel(ice, regval, QCOM_ICE_REG_HWKM_TZ_KM_CTL);
 	}
 
 	/* Disable CRC checks.  This HWKM feature is not used. */
-	qcom_ice_writel(ice, QCOM_ICE_HWKM_DISABLE_CRC_CHECKS_VAL,
+	qcom_ice_hwkm_writel(ice, QCOM_ICE_HWKM_DISABLE_CRC_CHECKS_VAL,
 			QCOM_ICE_REG_HWKM_TZ_KM_CTL);
 
 	/*
 	 * Allow the HWKM slave to read and write the keyslots in the ICE HWKM
 	 * slave.  Without this, TrustZone cannot program keys into ICE.
 	 */
-	qcom_ice_writel(ice, GENMASK(31, 0), QCOM_ICE_REG_HWKM_BANK0_BBAC_0);
-	qcom_ice_writel(ice, GENMASK(31, 0), QCOM_ICE_REG_HWKM_BANK0_BBAC_1);
-	qcom_ice_writel(ice, GENMASK(31, 0), QCOM_ICE_REG_HWKM_BANK0_BBAC_2);
-	qcom_ice_writel(ice, GENMASK(31, 0), QCOM_ICE_REG_HWKM_BANK0_BBAC_3);
-	qcom_ice_writel(ice, GENMASK(31, 0), QCOM_ICE_REG_HWKM_BANK0_BBAC_4);
+	qcom_ice_hwkm_writel(ice, GENMASK(31, 0), QCOM_ICE_REG_HWKM_BANK0_BBAC_0);
+	qcom_ice_hwkm_writel(ice, GENMASK(31, 0), QCOM_ICE_REG_HWKM_BANK0_BBAC_1);
+	qcom_ice_hwkm_writel(ice, GENMASK(31, 0), QCOM_ICE_REG_HWKM_BANK0_BBAC_2);
+	qcom_ice_hwkm_writel(ice, GENMASK(31, 0), QCOM_ICE_REG_HWKM_BANK0_BBAC_3);
+	qcom_ice_hwkm_writel(ice, GENMASK(31, 0), QCOM_ICE_REG_HWKM_BANK0_BBAC_4);
 
 	/* Clear the HWKM response FIFO. */
-	qcom_ice_writel(ice, QCOM_ICE_HWKM_RSP_FIFO_CLEAR_VAL,
+	qcom_ice_hwkm_writel(ice, QCOM_ICE_HWKM_RSP_FIFO_CLEAR_VAL,
 			QCOM_ICE_REG_HWKM_BANK0_BANKN_IRQ_STATUS);
 	ice->hwkm_init_complete = true;
+	return 0;
 }
 
 int qcom_ice_enable(struct qcom_ice *ice)
 {
+	if (ice->vendor_ce) {
+		ice->hwkm_init_complete = false;
+		ice->hwkm_initialized_once = false;
+	}
 	qcom_ice_low_power_mode_enable(ice);
 	qcom_ice_optimization_enable(ice);
-	qcom_ice_hwkm_init(ice);
+	if (!ice->vendor_ce)
+		qcom_ice_hwkm_init(ice);
 	return qcom_ice_wait_bist_status(ice);
 }
 EXPORT_SYMBOL_GPL(qcom_ice_enable);
@@ -326,7 +382,8 @@ int qcom_ice_resume(struct qcom_ice *ice)
 		dev_err(dev, "Failed to enable iface clock: %d\n", err);
 		return err;
 	}
-	qcom_ice_hwkm_init(ice);
+	if (!ice->vendor_ce)
+		qcom_ice_hwkm_init(ice);
 	return qcom_ice_wait_bist_status(ice);
 }
 EXPORT_SYMBOL_GPL(qcom_ice_resume);
@@ -346,6 +403,51 @@ static unsigned int translate_hwkm_slot(struct qcom_ice *ice, unsigned int slot)
 	return ice->hwkm_version == QCOM_ICE_HWKM_V1 ? slot : slot * 2;
 }
 
+static unsigned int qcom_ice_hwkm_slot_offset(struct qcom_ice *ice)
+{
+	u32 val = readl(ice->hwkm_base);
+	unsigned int major = FIELD_GET(GENMASK(31, 24), val);
+	unsigned int minor = FIELD_GET(GENMASK(23, 16), val);
+
+	if (major == 1 || (major == 2 && minor < 1))
+		return QTI_HWKM_SLOT_OFFSET_V1;
+	return 0;
+}
+
+static bool qcom_ice_hwkm_init_required(struct qcom_ice *ice)
+{
+	return qcom_ice_readl(ice, QCOM_ICE_REG_CONTROL) & 0x1;
+}
+
+static bool qcom_ice_hwkm_tpkey_set(struct qcom_ice *ice)
+{
+	u32 val = readl(ice->hwkm_base +
+			QTI_HWKM_ICE_RG_TZ_TPKEY_RECEIVE_STATUS);
+
+	return (val >> 8) == 0x1;
+}
+
+static int qcom_ice_hwkm_prepare(struct qcom_ice *ice, unsigned int slot)
+{
+	int err = READ_ONCE(ice->hwkm_error);
+
+	if (err)
+		return err;
+	if (ice->hwkm_initialized_once && !qcom_ice_hwkm_init_required(ice) &&
+	    qcom_ice_hwkm_tpkey_set(ice)) {
+		ice->hwkm_init_complete = true;
+		return 0;
+	}
+	if (ice->hwkm_key_programmed && ice->hwkm_initialized_once) {
+		ice->hwkm_init_complete = false;
+		WRITE_ONCE(ice->hwkm_error, -EIO);
+		dev_err(ice->dev, "HWKM lost before keyslot %u programming\n", slot);
+		return -EIO;
+	}
+	ice->hwkm_init_complete = false;
+	return qcom_ice_hwkm_init(ice);
+}
+
 static int qcom_ice_program_wrapped_key(struct qcom_ice *ice, unsigned int slot,
 					const struct blk_crypto_key *bkey)
 {
@@ -361,9 +463,44 @@ static int qcom_ice_program_wrapped_key(struct qcom_ice *ice, unsigned int slot,
 		dev_err_ratelimited(dev, "Got wrapped key when not using HWKM\n");
 		return -EINVAL;
 	}
+	if (ice->vendor_ce) {
+		err = qcom_ice_hwkm_prepare(ice, slot);
+		if (err)
+			return err;
+	}
 	if (!ice->hwkm_init_complete) {
 		dev_err_ratelimited(dev, "HWKM not yet initialized\n");
 		return -EINVAL;
+	}
+
+	if (ice->vendor_ce) {
+		unsigned int scm_slot = translate_hwkm_slot(ice, slot) +
+			qcom_ice_hwkm_slot_offset(ice);
+
+		dev_info_ratelimited(dev,
+			"HWKM program: version=%#x control=%#x tpkey=%#x "
+			"hwkm_ver=%u slot=%u scm_slot=%u ce=%u cap=%u size=%u du=%u\n",
+			readl(ice->hwkm_base), readl(ice->base),
+			readl(ice->hwkm_base + QTI_HWKM_ICE_RG_TZ_TPKEY_RECEIVE_STATUS),
+			ice->hwkm_version, slot, scm_slot, QCOM_ICE_UFS_CE,
+			ice->cap_idx, bkey->size, bkey->crypto_cfg.data_unit_size);
+
+		qcom_ice_writel(ice, 0x0, QCOM_ICE_REG_CRYPTOCFG(slot));
+		wmb();
+		err = qcom_scm_ice_set_key_ce(scm_slot, bkey->bytes,
+					bkey->size, 0, 0, QCOM_ICE_UFS_CE);
+		if (err) {
+			dev_err_ratelimited(dev,
+					"qcom_scm_ice_set_key_ce failed: %d slot=%u scm_slot=%u ce=%u\n",
+					err, slot, scm_slot, QCOM_ICE_UFS_CE);
+			return err;
+		}
+		cfg.capidx = ice->cap_idx;
+		qcom_ice_writel(ice, le32_to_cpu(cfg.regval),
+				QCOM_ICE_REG_CRYPTOCFG(slot));
+		wmb();
+		ice->hwkm_key_programmed = true;
+		return 0;
 	}
 
 	/* Clear CFGE before programming the key. */
@@ -434,6 +571,22 @@ EXPORT_SYMBOL_GPL(qcom_ice_program_key);
 
 int qcom_ice_evict_key(struct qcom_ice *ice, int slot)
 {
+	if (ice->vendor_ce) {
+		unsigned int scm_slot;
+
+		if (!ice->hwkm_initialized_once)
+			return 0;
+		if (READ_ONCE(ice->hwkm_error))
+			return READ_ONCE(ice->hwkm_error);
+		if (qcom_ice_hwkm_init_required(ice) ||
+		    !qcom_ice_hwkm_tpkey_set(ice))
+			return -EIO;
+		qcom_ice_writel(ice, 0, QCOM_ICE_REG_CRYPTOCFG(slot));
+		wmb();
+		scm_slot = translate_hwkm_slot(ice, slot) +
+			qcom_ice_hwkm_slot_offset(ice);
+		return qcom_scm_ice_invalidate_key_ce(scm_slot, QCOM_ICE_UFS_CE);
+	}
 	if (ice->hwkm_init_complete)
 		slot = translate_hwkm_slot(ice, slot);
 	return qcom_scm_ice_invalidate_key(slot);
@@ -473,9 +626,54 @@ int qcom_ice_derive_sw_secret(struct qcom_ice *ice,
 			      const u8 *eph_key, size_t eph_key_size,
 			      u8 sw_secret[BLK_CRYPTO_SW_SECRET_SIZE])
 {
-	int err = qcom_scm_derive_sw_secret(eph_key, eph_key_size,
-					    sw_secret,
-					    BLK_CRYPTO_SW_SECRET_SIZE);
+	struct qtee_shm shm_key = { };
+	struct qtee_shm shm_secret = { };
+	int err;
+
+	if (!qtee_shmbridge_is_enabled()) {
+		dev_err(ice->dev, "wrapped-key secret derivation: SHM bridge unavailable\n");
+		return -ENODEV;
+	}
+
+	err = qtee_shmbridge_allocate_shm(eph_key_size, &shm_key);
+	if (err) {
+		dev_err(ice->dev, "wrapped-key secret derivation: key SHM alloc failed size=%zu ret=%d\n",
+			eph_key_size, err);
+		return err;
+	}
+
+	err = qtee_shmbridge_allocate_shm(BLK_CRYPTO_SW_SECRET_SIZE, &shm_secret);
+	if (err) {
+		dev_err(ice->dev, "wrapped-key secret derivation: secret SHM alloc failed size=%u ret=%d\n",
+			BLK_CRYPTO_SW_SECRET_SIZE, err);
+		qtee_shmbridge_free_shm(&shm_key);
+		return err;
+	}
+
+	memcpy(shm_key.vaddr, eph_key, eph_key_size);
+	qtee_shmbridge_flush_shm_buf(&shm_key);
+	memset(shm_secret.vaddr, 0, BLK_CRYPTO_SW_SECRET_SIZE);
+	qtee_shmbridge_flush_shm_buf(&shm_secret);
+
+	dev_info_ratelimited(ice->dev,
+			"wrapped-key secret derivation: raw SCM key_size=%zu secret_size=%u\n",
+			eph_key_size, BLK_CRYPTO_SW_SECRET_SIZE);
+	err = qcom_scm_derive_raw_secret(shm_key.paddr, eph_key_size,
+					 shm_secret.paddr, BLK_CRYPTO_SW_SECRET_SIZE);
+	qtee_shmbridge_inv_shm_buf(&shm_secret);
+	if (!err)
+		memcpy(sw_secret, shm_secret.vaddr, BLK_CRYPTO_SW_SECRET_SIZE);
+	else
+		dev_err(ice->dev,
+			"wrapped-key secret derivation: raw SCM failed ret=%d key_size=%zu secret_size=%u\n",
+			err, eph_key_size, BLK_CRYPTO_SW_SECRET_SIZE);
+
+	qtee_shmbridge_inv_shm_buf(&shm_key);
+	memzero_explicit(shm_key.vaddr, eph_key_size);
+	memzero_explicit(shm_secret.vaddr, BLK_CRYPTO_SW_SECRET_SIZE);
+	qtee_shmbridge_free_shm(&shm_key);
+	qtee_shmbridge_free_shm(&shm_secret);
+
 	if (err == -EIO || err == -EINVAL)
 		err = -EBADMSG; /* probably invalid key */
 	return err;
@@ -579,6 +777,7 @@ static struct qcom_ice *qcom_ice_create(struct device *dev,
 
 	engine->dev = dev;
 	engine->base = base;
+	engine->hwkm_base = base;
 
 	/*
 	 * Legacy DT binding uses different clk names for each consumer,
@@ -648,6 +847,33 @@ static struct qcom_ice *of_qcom_ice_get(struct device *dev)
 		return qcom_ice_create(&pdev->dev, base);
 	}
 
+	/* Vendor UFS binding used by cliffs: ICE and HWKM are UFS resources. */
+	res = platform_get_resource_byname(pdev, IORESOURCE_MEM, "ufs_ice");
+	if (res) {
+		struct resource *hwkm_res;
+		void __iomem *hwkm_base = NULL;
+
+		base = devm_ioremap_resource(&pdev->dev, res);
+		if (IS_ERR(base))
+			return ERR_CAST(base);
+
+		hwkm_res = platform_get_resource_byname(pdev, IORESOURCE_MEM,
+						"ufs_ice_hwkm");
+		if (hwkm_res) {
+			hwkm_base = devm_ioremap_resource(&pdev->dev, hwkm_res);
+			if (IS_ERR(hwkm_base))
+				return ERR_CAST(hwkm_base);
+		}
+
+		ice = qcom_ice_create(&pdev->dev, base);
+		if (IS_ERR_OR_NULL(ice))
+			return ice;
+		ice->vendor_ce = true;
+		if (hwkm_base)
+			ice->hwkm_base = hwkm_base;
+		return ice;
+	}
+
 	guard(mutex)(&ice_mutex);
 
 	/*
@@ -691,7 +917,8 @@ static void qcom_ice_put(const struct qcom_ice *ice)
 {
 	struct platform_device *pdev = to_platform_device(ice->dev);
 
-	if (!platform_get_resource_byname(pdev, IORESOURCE_MEM, "ice"))
+	if (!platform_get_resource_byname(pdev, IORESOURCE_MEM, "ice") &&
+	    !platform_get_resource_byname(pdev, IORESOURCE_MEM, "ufs_ice"))
 		platform_device_put(pdev);
 }
 
@@ -788,3 +1015,4 @@ module_platform_driver(qcom_ice_driver);
 
 MODULE_DESCRIPTION("Qualcomm Inline Crypto Engine driver");
 MODULE_LICENSE("GPL");
+MODULE_SOFTDEP("pre: hwkm");

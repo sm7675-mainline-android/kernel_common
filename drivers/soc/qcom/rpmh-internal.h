@@ -132,8 +132,10 @@ struct rsc_drv {
 	wait_queue_head_t tcs_wait;
 	struct rpmh_ctrlr client;
 	struct device *dev;
+	struct device *drv_dev;
 	struct rsc_ver ver;
 	u32 *regs;
+	bool hw_solver;
 };
 
 int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg);
@@ -144,5 +146,7 @@ void rpmh_rsc_write_next_wakeup(struct rsc_drv *drv);
 
 void rpmh_tx_done(const struct tcs_request *msg);
 int rpmh_flush(struct rpmh_ctrlr *ctrlr);
+
+const struct device *rpmh_rsc_get_device(const char *name, u32 drv_id);
 
 #endif /* __RPM_INTERNAL_H__ */

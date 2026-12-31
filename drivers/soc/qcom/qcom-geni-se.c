@@ -1607,16 +1607,26 @@ static int geni_se_probe(struct platform_device *pdev)
 	const struct geni_se_desc *desc;
 	int ret;
 
+	dev_info(dev, "7.3dbg probe begin\n");
+
 	wrapper = devm_kzalloc(dev, sizeof(*wrapper), GFP_KERNEL);
 	if (!wrapper)
 		return -ENOMEM;
 
 	wrapper->dev = dev;
 	wrapper->base = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(wrapper->base))
+	if (IS_ERR(wrapper->base)) {
+		dev_err_probe(dev, PTR_ERR(wrapper->base),
+			      "7.3dbg resource mapping failed\n");
 		return PTR_ERR(wrapper->base);
+	}
+
+	dev_info(dev, "7.3dbg resource mapped\n");
 
 	desc = device_get_match_data(&pdev->dev);
+	if (!desc)
+		return dev_err_probe(dev, -EINVAL,
+				     "7.3dbg missing match data\n");
 
 	if (!has_acpi_companion(&pdev->dev) && desc->num_clks) {
 		int i;
@@ -1639,15 +1649,25 @@ static int geni_se_probe(struct platform_device *pdev)
 		}
 
 		ret = devm_clk_bulk_get(dev, wrapper->num_clks, wrapper->clks);
-		if (ret) {
-			dev_err(dev, "Err getting clks %d\n", ret);
-			return ret;
-		}
+		if (ret)
+			return dev_err_probe(dev, ret,
+					     "7.3dbg clock acquisition failed (%s,%s)\n",
+					     wrapper->clks[0].id,
+					     wrapper->num_clks > 1 ? wrapper->clks[1].id : "none");
+
+		dev_info(dev, "7.3dbg clocks ready (%s,%s)\n",
+			 wrapper->clks[0].id,
+			 wrapper->num_clks > 1 ? wrapper->clks[1].id : "none");
 	}
 
 	dev_set_drvdata(dev, wrapper);
-	dev_dbg(dev, "GENI SE Driver probed\n");
-	return devm_of_platform_populate(dev);
+	ret = devm_of_platform_populate(dev);
+	if (ret)
+		return dev_err_probe(dev, ret,
+				     "7.3dbg child population failed\n");
+
+	dev_info(dev, "7.3dbg probe complete\n");
+	return 0;
 }
 
 static const char * const qup_clks[] = {

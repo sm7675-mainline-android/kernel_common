@@ -76,6 +76,20 @@ static struct rpmh_ctrlr *get_rpmh_ctrlr(const struct device *dev)
 	return &drv->client;
 }
 
+static struct rpmh_ctrlr *get_rpmh_ctrlr_no_child(const struct device *dev)
+{
+	struct rsc_drv *drv;
+
+	if (!dev)
+		return NULL;
+
+	drv = dev_get_drvdata(dev);
+	if (!drv)
+		return NULL;
+
+	return &drv->client;
+}
+
 void rpmh_tx_done(const struct tcs_request *msg)
 {
 	struct rpmh_request *rpm_msg = container_of(msg, struct rpmh_request,
@@ -175,6 +189,11 @@ static int __rpmh_write(const struct device *dev, enum rpmh_state state,
 	struct cache_req *req;
 	int i;
 
+	dev_dbg(dev, "7.3dbg:rpmh: write state=%d cmds=%d addr=%#x read=%d\n",
+		 state, rpm_msg->msg.num_cmds,
+		 rpm_msg->msg.num_cmds ? rpm_msg->msg.cmds[0].addr : 0,
+		 rpm_msg->msg.is_read);
+
 	if (rpm_msg->msg.is_read)
 		goto send_data;
 
@@ -242,6 +261,12 @@ int rpmh_read(const struct device *dev, struct tcs_cmd *cmd)
 
 	ret = wait_for_completion_timeout(&compl, RPMH_TIMEOUT_MS);
 	cmd[0].data = rpm_msg.cmd[0].data;
+	if (ret > 0)
+		dev_dbg(dev, "7.3dbg:rpmh: read complete addr=%#x data=%#x\n",
+			cmd[0].addr, cmd[0].data);
+	else
+		dev_err(dev, "7.3dbg:rpmh: read timeout addr=%#x data=%#x\n",
+			cmd[0].addr, cmd[0].data);
 
 	return (ret > 0) ? 0 : -ETIMEDOUT;
 }
@@ -306,6 +331,12 @@ int rpmh_write(const struct device *dev, enum rpmh_state state,
 
 	ret = wait_for_completion_timeout(&compl, RPMH_TIMEOUT_MS);
 	WARN_ON(!ret);
+	if (ret > 0)
+		dev_dbg(dev, "7.3dbg:rpmh: write complete state=%d cmds=%u\n",
+			state, n);
+	else
+		dev_err(dev, "7.3dbg:rpmh: write timeout state=%d cmds=%u\n",
+			state, n);
 	return (ret > 0) ? 0 : -ETIMEDOUT;
 }
 EXPORT_SYMBOL_GPL(rpmh_write);
@@ -539,3 +570,47 @@ void rpmh_invalidate(const struct device *dev)
 	spin_unlock_irqrestore(&ctrlr->cache_lock, flags);
 }
 EXPORT_SYMBOL_GPL(rpmh_invalidate);
+
+const struct device *rpmh_get_device_legacy(const char *name, u32 drv_id)
+{
+	return rpmh_rsc_get_device(name, drv_id);
+}
+EXPORT_SYMBOL_GPL(rpmh_get_device_legacy);
+
+int rpmh_drv_start_legacy(const struct device *dev)
+{
+	if (!get_rpmh_ctrlr_no_child(dev))
+		return -EINVAL;
+
+	dev_dbg(dev, "7.3dbg:rpmh: legacy DRV start\n");
+	return 0;
+}
+EXPORT_SYMBOL_GPL(rpmh_drv_start_legacy);
+
+int rpmh_drv_stop_legacy(const struct device *dev)
+{
+	if (!get_rpmh_ctrlr_no_child(dev))
+		return -EINVAL;
+
+	dev_dbg(dev, "7.3dbg:rpmh: legacy DRV stop\n");
+	return 0;
+}
+EXPORT_SYMBOL_GPL(rpmh_drv_stop_legacy);
+
+int rpmh_write_sleep_and_wake_no_child_legacy(const struct device *dev)
+{
+	struct rpmh_ctrlr *ctrlr = get_rpmh_ctrlr_no_child(dev);
+	unsigned long flags;
+	int ret;
+
+	if (!ctrlr)
+		return -EINVAL;
+
+	local_irq_save(flags);
+	ret = rpmh_flush(ctrlr);
+	local_irq_restore(flags);
+	dev_dbg(dev, "7.3dbg:rpmh: legacy sleep/wake flush ret=%d\n", ret);
+
+	return ret;
+}
+EXPORT_SYMBOL_GPL(rpmh_write_sleep_and_wake_no_child_legacy);

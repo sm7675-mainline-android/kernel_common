@@ -22,6 +22,11 @@ int rpmh_write_async(const struct device *dev, enum rpmh_state state,
 int rpmh_write_batch(const struct device *dev, enum rpmh_state state,
 		     const struct tcs_cmd *cmd, u32 *n);
 
+const struct device *rpmh_get_device_legacy(const char *name, u32 drv_id);
+int rpmh_drv_start_legacy(const struct device *dev);
+int rpmh_drv_stop_legacy(const struct device *dev);
+int rpmh_write_sleep_and_wake_no_child_legacy(const struct device *dev);
+
 void rpmh_invalidate(const struct device *dev);
 
 #else
@@ -46,6 +51,20 @@ static inline int rpmh_write_batch(const struct device *dev,
 static inline void rpmh_invalidate(const struct device *dev)
 {
 }
+
+static inline const struct device *rpmh_get_device_legacy(const char *name,
+							  u32 drv_id)
+{ return ERR_PTR(-ENODEV); }
+
+static inline int rpmh_drv_start_legacy(const struct device *dev)
+{ return -ENODEV; }
+
+static inline int rpmh_drv_stop_legacy(const struct device *dev)
+{ return -ENODEV; }
+
+static inline int rpmh_write_sleep_and_wake_no_child_legacy(
+		const struct device *dev)
+{ return -ENODEV; }
 
 #endif /* CONFIG_QCOM_RPMH */
 

@@ -16,6 +16,7 @@
 #include <linux/ktime.h>
 #include <linux/list.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/notifier.h>
 #include <linux/of.h>
 #include <linux/of_irq.h>
@@ -39,6 +40,7 @@
 
 
 #define RSC_DRV_ID			0
+#define MAX_RSC_DRVS			4
 
 #define MAJOR_VER_MASK			0xFF
 #define MAJOR_VER_SHIFT			16
@@ -656,8 +658,17 @@ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
 	might_sleep();
 
 	tcs = get_tcs_for_msg(drv, msg);
-	if (IS_ERR(tcs))
+	if (IS_ERR(tcs)) {
+		dev_info(drv->dev, "7.3dbg:rpmh: get TCS failed state=%d cmds=%d ret=%ld\n",
+			 msg->state, msg->num_cmds, PTR_ERR(tcs));
 		return PTR_ERR(tcs);
+	}
+
+	dev_dbg(drv->dev,
+		"7.3dbg:rpmh: send begin state=%d cmds=%d addr=%#x tcs_type=%d num_tcs=%d in_use=%d\n",
+		 msg->state, msg->num_cmds,
+		 msg->num_cmds ? msg->cmds[0].addr : 0,
+		 tcs->type, tcs->num_tcs, bitmap_weight(drv->tcs_in_use, MAX_TCS_NR));
 
 	spin_lock_irq(&drv->lock);
 
@@ -665,6 +676,8 @@ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
 	wait_event_lock_irq(drv->tcs_wait,
 			    (tcs_id = claim_tcs_for_req(drv, tcs, msg)) >= 0,
 			    drv->lock);
+	dev_dbg(drv->dev, "7.3dbg:rpmh: TCS claimed id=%d state=%d addr=%#x\n",
+		 tcs_id, msg->state, msg->num_cmds ? msg->cmds[0].addr : 0);
 
 	tcs->req[tcs_id - tcs->offset] = msg;
 	set_bit(tcs_id, drv->tcs_in_use);
@@ -689,6 +702,8 @@ int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg)
 	 */
 	__tcs_buffer_write(drv, tcs_id, 0, msg);
 	__tcs_set_trigger(drv, tcs_id, true);
+	dev_dbg(drv->dev, "7.3dbg:rpmh: send triggered id=%d state=%d addr=%#x\n",
+		 tcs_id, msg->state, msg->num_cmds ? msg->cmds[0].addr : 0);
 
 	return 0;
 }
@@ -864,6 +879,10 @@ static int rpmh_rsc_cpu_pm_callback(struct notifier_block *nfb,
 	struct rsc_drv *drv = container_of(nfb, struct rsc_drv, rsc_pm);
 	int ret = NOTIFY_OK;
 	int cpus_in_pm;
+	bool busy;
+
+	dev_dbg(drv->dev, "7.3dbg:rpmh: cpu_pm action=%lu cpus_in_pm=%d online=%d\n",
+		 action, atomic_read(&drv->cpus_in_pm), num_online_cpus());
 
 	switch (action) {
 	case CPU_PM_ENTER:
@@ -902,8 +921,13 @@ static int rpmh_rsc_cpu_pm_callback(struct notifier_block *nfb,
 	 * CPU.
 	 */
 	if (spin_trylock(&drv->lock)) {
-		if (rpmh_rsc_ctrlr_is_busy(drv) || rpmh_flush(&drv->client))
+		busy = rpmh_rsc_ctrlr_is_busy(drv);
+		if (busy || rpmh_flush(&drv->client))
 			ret = NOTIFY_BAD;
+		if (ret != NOTIFY_OK || busy)
+			dev_err(drv->dev,
+				"7.3dbg:rpmh: cpu_pm flush ret=%d busy=%d action=%lu cpus_in_pm=%d online=%d\n",
+				ret, busy, action, cpus_in_pm, num_online_cpus());
 		spin_unlock(&drv->lock);
 	} else {
 		/* Another CPU must be up */
@@ -921,6 +945,24 @@ static int rpmh_rsc_cpu_pm_callback(struct notifier_block *nfb,
 
 	return ret;
 }
+
+struct rpmh_rsc_controller {
+	struct rsc_drv *drvs[MAX_RSC_DRVS];
+	struct notifier_block genpd_nb;
+	struct list_head list;
+	const char *name;
+	u32 drv_count;
+	bool needs_pd_flush;
+};
+
+struct rpmh_rsc_drv_device {
+	struct device dev;
+};
+
+static LIST_HEAD(rpmh_rsc_controllers);
+static DEFINE_MUTEX(rpmh_rsc_controllers_lock);
+
+static void rpmh_rsc_controller_unregister(void *data);
 
 /**
  * rpmh_rsc_pd_callback() - Check if any of the AMCs are busy.
@@ -943,12 +985,22 @@ static int rpmh_rsc_cpu_pm_callback(struct notifier_block *nfb,
 static int rpmh_rsc_pd_callback(struct notifier_block *nfb,
 				unsigned long action, void *v)
 {
-	struct rsc_drv *drv = container_of(nfb, struct rsc_drv, genpd_nb);
+	struct rpmh_rsc_controller *rsc =
+		container_of(nfb, struct rpmh_rsc_controller, genpd_nb);
+	struct rsc_drv *drv;
+	int i;
 
 	/* We don't need to lock as genpd on/off are serialized */
-	if ((action == GENPD_NOTIFY_PRE_OFF) &&
-	    (rpmh_rsc_ctrlr_is_busy(drv) || rpmh_flush(&drv->client)))
-		return NOTIFY_BAD;
+	if (action != GENPD_NOTIFY_PRE_OFF)
+		return NOTIFY_OK;
+
+	for (i = 0; i < rsc->drv_count; i++) {
+		drv = rsc->drvs[i];
+		if (drv && !drv->hw_solver &&
+		    (rpmh_rsc_ctrlr_is_busy(drv) ||
+			    rpmh_flush(&drv->client)))
+			return NOTIFY_BAD;
+	}
 
 	return NOTIFY_OK;
 }
@@ -958,7 +1010,8 @@ static void rpmh_rsc_pd_detach(void *data)
 	dev_pm_genpd_remove_notifier(data);
 }
 
-static int rpmh_rsc_pd_attach(struct rsc_drv *drv, struct device *dev)
+static int rpmh_rsc_pd_attach(struct rpmh_rsc_controller *rsc,
+			      struct device *dev)
 {
 	int ret;
 
@@ -966,8 +1019,8 @@ static int rpmh_rsc_pd_attach(struct rsc_drv *drv, struct device *dev)
 	if (ret)
 		return ret;
 
-	drv->genpd_nb.notifier_call = rpmh_rsc_pd_callback;
-	ret = dev_pm_genpd_add_notifier(dev, &drv->genpd_nb);
+	rsc->genpd_nb.notifier_call = rpmh_rsc_pd_callback;
+	ret = dev_pm_genpd_add_notifier(dev, &rsc->genpd_nb);
 	if (ret)
 		return ret;
 
@@ -979,18 +1032,85 @@ static void rpmh_rsc_cpu_pm_unregister(void *data)
 	cpu_pm_unregister_notifier(data);
 }
 
-static int rpmh_probe_tcs_config(struct platform_device *pdev, struct rsc_drv *drv)
+static void rpmh_rsc_drv_device_release(struct device *dev)
+{
+	struct rpmh_rsc_drv_device *drv_dev =
+		container_of(dev, struct rpmh_rsc_drv_device, dev);
+
+	of_node_put(dev->of_node);
+	kfree(drv_dev);
+}
+
+static void rpmh_rsc_drv_device_unregister(void *data)
+{
+	struct device *dev = data;
+	struct rsc_drv *drv = dev_get_drvdata(dev);
+
+	of_platform_depopulate(dev);
+	if (drv && drv->drv_dev == dev)
+		drv->drv_dev = NULL;
+	device_del(dev);
+	put_device(dev);
+}
+
+static int rpmh_rsc_populate_drv(struct platform_device *pdev,
+				 struct device_node *drv_dn,
+				 struct rsc_drv *drv)
+{
+	struct rpmh_rsc_drv_device *drv_dev;
+	int ret;
+
+	drv_dev = kzalloc_obj(*drv_dev, GFP_KERNEL);
+	if (!drv_dev)
+		return -ENOMEM;
+
+	device_initialize(&drv_dev->dev);
+	drv_dev->dev.parent = &pdev->dev;
+	drv_dev->dev.of_node = of_node_get(drv_dn);
+	drv_dev->dev.release = rpmh_rsc_drv_device_release;
+	dev_set_drvdata(&drv_dev->dev, drv);
+
+	ret = dev_set_name(&drv_dev->dev, "%s-drv%d", dev_name(&pdev->dev),
+			   drv->id);
+	if (ret)
+		goto err_put_device;
+
+	ret = device_add(&drv_dev->dev);
+	if (ret)
+		goto err_put_device;
+
+	drv->drv_dev = &drv_dev->dev;
+
+	ret = of_platform_populate(drv_dn, NULL, NULL, &drv_dev->dev);
+	if (ret) {
+		of_platform_depopulate(&drv_dev->dev);
+		device_del(&drv_dev->dev);
+		goto err_put_device;
+	}
+
+	return devm_add_action_or_reset(&pdev->dev,
+					 rpmh_rsc_drv_device_unregister,
+					 &drv_dev->dev);
+
+err_put_device:
+	put_device(&drv_dev->dev);
+	return ret;
+}
+
+static int rpmh_probe_tcs_config(struct platform_device *pdev, struct rsc_drv *drv,
+				 struct device_node *drv_dn,
+				 struct device_node *config_dn)
 {
 	struct tcs_type_config {
 		u32 type;
 		u32 n;
 	} tcs_cfg[TCS_TYPE_NR] = { { 0 } };
-	struct device_node *dn = pdev->dev.of_node;
+	struct device_node *dn = config_dn;
 	u32 config, max_tcs, ncpt, offset;
 	int i, ret, n, st = 0;
 	struct tcs_group *tcs;
 
-	ret = of_property_read_u32(dn, "qcom,tcs-offset", &offset);
+	ret = of_property_read_u32(drv_dn, "qcom,tcs-offset", &offset);
 	if (ret)
 		return ret;
 	drv->tcs_base = drv->base + offset;
@@ -1005,7 +1125,7 @@ static int rpmh_probe_tcs_config(struct platform_device *pdev, struct rsc_drv *d
 	ncpt = ncpt >> DRV_NCPT_SHIFT;
 
 	n = of_property_count_u32_elems(dn, "qcom,tcs-config");
-	if (n != 2 * TCS_TYPE_NR)
+	if (n < 2 * TCS_TYPE_NR)
 		return -EINVAL;
 
 	for (i = 0; i < TCS_TYPE_NR; i++) {
@@ -1050,35 +1170,27 @@ static int rpmh_probe_tcs_config(struct platform_device *pdev, struct rsc_drv *d
 	return 0;
 }
 
-static int rpmh_rsc_probe(struct platform_device *pdev)
+static int rpmh_rsc_init_drv(struct platform_device *pdev,
+			     struct device_node *rsc_dn,
+			     struct device_node *drv_dn,
+			     struct device_node *channel_dn,
+			     struct rsc_drv *drv, u32 id)
 {
-	struct device_node *dn = pdev->dev.of_node;
-	struct rsc_drv *drv;
 	char drv_id[10] = {0};
+	const char *label;
 	int ret, irq;
 	u32 solver_config;
 	u32 rsc_id;
 
-	/*
-	 * Even though RPMh doesn't directly use cmd-db, all of its children
-	 * do. To avoid adding this check to our children we'll do it now.
-	 */
-	ret = cmd_db_ready();
-	if (ret)
-		return dev_err_probe(&pdev->dev, ret,
-				     "Command DB not available\n");
-
-	drv = devm_kzalloc(&pdev->dev, sizeof(*drv), GFP_KERNEL);
-	if (!drv)
-		return -ENOMEM;
-
-	ret = of_property_read_u32(dn, "qcom,drv-id", &drv->id);
-	if (ret)
-		return ret;
-
-	drv->name = of_get_property(dn, "label", NULL);
+	drv->id = id;
+	drv->dev = &pdev->dev;
+	label = of_get_property(rsc_dn, "label", NULL);
+	if (!label)
+		label = dev_name(&pdev->dev);
+	drv->name = devm_kasprintf(&pdev->dev, GFP_KERNEL, "%s-drv%u",
+				  label, id);
 	if (!drv->name)
-		drv->name = dev_name(&pdev->dev);
+		return -ENOMEM;
 
 	snprintf(drv_id, ARRAY_SIZE(drv_id), "drv-%d", drv->id);
 	drv->base = devm_platform_ioremap_resource_byname(pdev, drv_id);
@@ -1096,9 +1208,11 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
 	else
 		drv->regs = rpmh_rsc_reg_offset_ver_2_7;
 
-	ret = rpmh_probe_tcs_config(pdev, drv);
+	ret = rpmh_probe_tcs_config(pdev, drv, drv_dn, channel_dn);
 	if (ret)
-		return ret;
+		return dev_err_probe(&pdev->dev, ret,
+				     "failed to parse DRV %u TCS configuration\n",
+				     drv->id);
 
 	spin_lock_init(&drv->lock);
 	init_waitqueue_head(&drv->tcs_wait);
@@ -1122,12 +1236,9 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
 	solver_config = readl_relaxed(drv->base + drv->regs[DRV_SOLVER_CONFIG]);
 	solver_config &= DRV_HW_SOLVER_MASK << DRV_HW_SOLVER_SHIFT;
 	solver_config = solver_config >> DRV_HW_SOLVER_SHIFT;
+	drv->hw_solver = !!solver_config;
 	if (!solver_config) {
-		if (pdev->dev.pm_domain) {
-			ret = rpmh_rsc_pd_attach(drv, &pdev->dev);
-			if (ret)
-				return ret;
-		} else {
+		if (!pdev->dev.pm_domain) {
 			drv->rsc_pm.notifier_call = rpmh_rsc_cpu_pm_callback;
 			ret = cpu_pm_register_notifier(&drv->rsc_pm);
 			if (ret)
@@ -1149,11 +1260,202 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
 	INIT_LIST_HEAD(&drv->client.cache);
 	INIT_LIST_HEAD(&drv->client.batch_cache);
 
-	dev_set_drvdata(&pdev->dev, drv);
-	drv->dev = &pdev->dev;
-
-	return devm_of_platform_populate(&pdev->dev);
+	return 0;
 }
+
+static int rpmh_rsc_probe(struct platform_device *pdev)
+{
+	struct device_node *dn = pdev->dev.of_node;
+	struct device_node *drv_dn, *channel_dn, *child;
+	struct rpmh_rsc_controller *rsc;
+	struct rsc_drv *drv;
+	u32 id, drv_count;
+	int ret, i, initialized_drvs = 0;
+	bool nested;
+
+	ret = cmd_db_ready();
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret,
+				     "Command DB not available\n");
+
+	dev_info(&pdev->dev, "probing RPMh RSC node %pOF\n", dn);
+	rsc = devm_kzalloc(&pdev->dev, sizeof(*rsc), GFP_KERNEL);
+	if (!rsc)
+		return -ENOMEM;
+
+	nested = !of_find_property(dn, "qcom,drv-id", NULL);
+	if (!nested) {
+		ret = of_property_read_u32(dn, "qcom,drv-id", &id);
+		if (ret)
+			return dev_err_probe(&pdev->dev, ret,
+					     "invalid qcom,drv-id\n");
+
+		if (id >= MAX_RSC_DRVS)
+			return dev_err_probe(&pdev->dev, -EINVAL,
+					     "invalid DRV id %u\n", id);
+
+		drv = devm_kzalloc(&pdev->dev, sizeof(*drv), GFP_KERNEL);
+		if (!drv)
+			return -ENOMEM;
+
+		ret = rpmh_rsc_init_drv(pdev, dn, dn, dn, drv, id);
+		if (ret)
+			return ret;
+
+		rsc->drvs[id] = drv;
+		rsc->drv_count = id + 1;
+		dev_set_drvdata(&pdev->dev, drv);
+	} else {
+		ret = of_property_read_u32(dn, "qcom,drv-count", &drv_count);
+		if (ret || !drv_count || drv_count > MAX_RSC_DRVS)
+			return dev_err_probe(&pdev->dev, ret ?: -EINVAL,
+					     "invalid qcom,drv-count\n");
+
+		rsc->drv_count = drv_count;
+		dev_set_drvdata(&pdev->dev, rsc);
+
+		for_each_available_child_of_node(dn, drv_dn) {
+			if (!of_node_name_eq(drv_dn, "drv"))
+				continue;
+
+			ret = of_property_read_u32(drv_dn, "qcom,drv-id", &id);
+			if (ret || id >= drv_count || rsc->drvs[id]) {
+				of_node_put(drv_dn);
+				return dev_err_probe(&pdev->dev, ret ?: -EINVAL,
+						     "invalid or duplicate DRV id\n");
+			}
+
+			channel_dn = NULL;
+			for_each_available_child_of_node(drv_dn, child) {
+				if (of_node_name_eq(child, "channel")) {
+					channel_dn = child;
+					break;
+				}
+			}
+			if (!channel_dn) {
+				of_node_put(drv_dn);
+				return dev_err_probe(&pdev->dev, -EINVAL,
+						     "DRV %u has no channel configuration\n",
+						     id);
+			}
+
+			drv = devm_kzalloc(&pdev->dev, sizeof(*drv), GFP_KERNEL);
+			if (!drv) {
+				of_node_put(channel_dn);
+				of_node_put(drv_dn);
+				return -ENOMEM;
+			}
+
+			ret = rpmh_rsc_init_drv(pdev, dn, drv_dn, channel_dn, drv, id);
+			of_node_put(channel_dn);
+			if (ret) {
+				of_node_put(drv_dn);
+				return ret;
+			}
+
+			rsc->drvs[id] = drv;
+			initialized_drvs++;
+		}
+		if (!initialized_drvs)
+			return dev_err_probe(&pdev->dev, -EINVAL,
+					     "RSC has no available DRV nodes\n");
+
+		for (i = 0; i < drv_count; i++) {
+			drv = rsc->drvs[i];
+			if (drv && !drv->hw_solver)
+				rsc->needs_pd_flush = true;
+		}
+
+		if (pdev->dev.pm_domain && rsc->needs_pd_flush) {
+			ret = rpmh_rsc_pd_attach(rsc, &pdev->dev);
+			if (ret)
+				return ret;
+		}
+
+		for_each_available_child_of_node(dn, drv_dn) {
+			if (!of_node_name_eq(drv_dn, "drv"))
+				continue;
+
+			ret = of_property_read_u32(drv_dn, "qcom,drv-id", &id);
+			if (ret) {
+				of_node_put(drv_dn);
+				return ret;
+			}
+
+			ret = rpmh_rsc_populate_drv(pdev, drv_dn, rsc->drvs[id]);
+			if (ret) {
+				of_node_put(drv_dn);
+				return dev_err_probe(&pdev->dev, ret,
+						     "failed to populate DRV %u providers\n",
+						     id);
+			}
+		}
+	}
+
+	if (!nested && pdev->dev.pm_domain && !rsc->drvs[id]->hw_solver) {
+		ret = rpmh_rsc_pd_attach(rsc, &pdev->dev);
+		if (ret)
+			return ret;
+	}
+
+	if (!nested) {
+		ret = devm_of_platform_populate(&pdev->dev);
+		if (ret)
+			return dev_err_probe(&pdev->dev, ret,
+					     "failed to populate RSC providers\n");
+	}
+
+	dev_info(&pdev->dev, "7.3dbg:rpmh: RSC probe complete drv_count=%u\n",
+		 rsc->drv_count);
+
+	INIT_LIST_HEAD(&rsc->list);
+	rsc->name = of_get_property(dn, "label", NULL);
+	if (!rsc->name)
+		rsc->name = dev_name(&pdev->dev);
+	mutex_lock(&rpmh_rsc_controllers_lock);
+	list_add_tail(&rsc->list, &rpmh_rsc_controllers);
+	mutex_unlock(&rpmh_rsc_controllers_lock);
+	ret = devm_add_action_or_reset(&pdev->dev,
+				       rpmh_rsc_controller_unregister, rsc);
+	if (ret)
+		return ret;
+
+	return 0;
+}
+
+static void rpmh_rsc_controller_unregister(void *data)
+{
+	struct rpmh_rsc_controller *rsc = data;
+
+	mutex_lock(&rpmh_rsc_controllers_lock);
+	if (!list_empty(&rsc->list))
+		list_del_init(&rsc->list);
+	mutex_unlock(&rpmh_rsc_controllers_lock);
+}
+
+const struct device *rpmh_rsc_get_device(const char *name, u32 drv_id)
+{
+	struct rpmh_rsc_controller *rsc;
+	const struct device *dev = ERR_PTR(-ENODEV);
+
+	if (!name)
+		return ERR_PTR(-EINVAL);
+
+	mutex_lock(&rpmh_rsc_controllers_lock);
+	list_for_each_entry(rsc, &rpmh_rsc_controllers, list) {
+		if (strcmp(rsc->name, name))
+			continue;
+		if (drv_id >= rsc->drv_count || !rsc->drvs[drv_id] ||
+		    !rsc->drvs[drv_id]->drv_dev)
+			break;
+		dev = rsc->drvs[drv_id]->drv_dev;
+		break;
+	}
+	mutex_unlock(&rpmh_rsc_controllers_lock);
+
+	return dev;
+}
+EXPORT_SYMBOL_GPL(rpmh_rsc_get_device);
 
 static const struct of_device_id rpmh_drv_match[] = {
 	{ .compatible = "qcom,rpmh-rsc", },

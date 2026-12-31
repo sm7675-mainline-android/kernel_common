@@ -19,6 +19,7 @@
 
 #define NUM_PRIORITY		2
 #define MAX_SLV_ID		8
+#define CMD_DB_STANDALONE_MASK	BIT(0)
 #define SLAVE_ID_MASK		0x7
 #define SLAVE_ID_SHIFT		16
 #define SLAVE_ID(addr)		FIELD_GET(GENMASK(19, 16), addr)
@@ -140,6 +141,16 @@ int cmd_db_ready(void)
 	return 0;
 }
 EXPORT_SYMBOL_GPL(cmd_db_ready);
+
+bool cmd_db_is_standalone(void)
+{
+	int ret = cmd_db_ready();
+	u32 standalone = le32_to_cpu(cmd_db_header->reserved) &
+			 CMD_DB_STANDALONE_MASK;
+
+	return !ret && standalone;
+}
+EXPORT_SYMBOL(cmd_db_is_standalone);
 
 static int cmd_db_get_header(const char *id, const struct entry_header **eh,
 			     const struct rsc_hdr **rh)
