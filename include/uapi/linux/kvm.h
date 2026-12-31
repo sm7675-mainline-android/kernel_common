@@ -1001,6 +1001,7 @@ struct kvm_enable_cap {
 #define KVM_CAP_ARM_PMU_V3_STRICT 251
 
 #define KVM_CAP_ARM_PROTECTED_VM 0xffbadab1
+#define KVM_CAP_X86_PROTECTED_VM 0xffbadab2
 
 struct kvm_irq_routing_irqchip {
 	__u32 irqchip;
@@ -1206,6 +1207,48 @@ struct kvm_device_attr {
 #define   KVM_DEV_VFIO_GROUP_ADD	KVM_DEV_VFIO_FILE_ADD
 #define   KVM_DEV_VFIO_GROUP_DEL	KVM_DEV_VFIO_FILE_DEL
 #define   KVM_DEV_VFIO_GROUP_SET_SPAPR_TCE		3
+
+/* PVIOMMU for guests. */
+#define KVM_DEV_VFIO_PVIOMMU				5
+#define  KVM_DEV_VFIO_PVIOMMU_ATTACH			1
+
+/**
+ * struct kvm_vfio_iommu_info
+ * @size: sizeof(struct kvm_vfio_iommu_info)
+ * @device_fd: File descriptor for VFIO device
+ * @out_nr_sids: Number of IOMMU endpoints for this device (returned)
+ * @__reserved: Must be 0
+ * Probe IOMMU information for a VFIO device so it can be
+ * configured from userspace to have a virtual toplogy for
+ * KVM guests.
+ */
+struct kvm_vfio_iommu_info {
+	__u32 size;
+	__s32 device_fd;
+	__u32 out_nr_sids;
+	__u32 __reserved;
+};
+#define  KVM_DEV_VFIO_PVIOMMU_GET_INFO			2
+
+/* pvIOMMU fd IOCTLs. */
+
+/**
+ * struct kvm_vfio_iommu_info
+ * @size: sizeof(struct kvm_vfio_iommu_info)
+ * @device_fd: File descriptor for VFIO device
+ * @sid_idx: Index of sid (within number from KVM_DEV_VFIO_PVIOMMU_GET_INFO)
+ * @vsid: virtual SID visible to guest for this SID
+ * @__reserved: Must be 0
+ * Configure KVM guest virtual view for a device IOMMU endpoints.
+ */
+struct kvm_vfio_iommu_config {
+	__u32 size;
+	__s32 device_fd;
+	__u32 sid_idx;
+	__u32 vsid;
+	__u32 __reserved;
+};
+#define KVM_PVIOMMU_SET_CONFIG                 _IOWR(KVMIO, 0x1, struct kvm_vfio_iommu_config)
 
 enum kvm_device_type {
 	KVM_DEV_TYPE_FSL_MPIC_20	= 1,

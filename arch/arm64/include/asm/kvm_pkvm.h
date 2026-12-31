@@ -96,13 +96,33 @@ static inline void kvm_pkvm_vcpu_allowed_features(struct kvm *kvm,
 		set_bit(KVM_ARM_VCPU_SVE, allowed);
 }
 
+static inline bool __ioctl_is_smccc_filter(unsigned int ioctl, void __user *argp)
+{
+	struct kvm_device_attr attr;
+
+	switch (ioctl) {
+	case KVM_SET_DEVICE_ATTR:
+	case KVM_GET_DEVICE_ATTR:
+	case KVM_HAS_DEVICE_ATTR:
+		break;
+	default:
+		return false;
+	}
+
+	if (copy_from_user(&attr, argp, sizeof(attr)))
+		return false;
+
+	return attr.group == KVM_ARM_VM_SMCCC_CTRL &&
+	       attr.attr == KVM_ARM_VM_SMCCC_FILTER;
+}
+
 /*
  * Check whether the KVM VM IOCTL is allowed in pKVM.
  *
  * Certain features are allowed only for non-protected VMs in pKVM, which is why
  * this takes the VM (kvm) as a parameter.
  */
-static inline bool kvm_pkvm_ioctl_allowed(struct kvm *kvm, unsigned int ioctl)
+static inline bool kvm_pkvm_ioctl_allowed(struct kvm *kvm, unsigned int ioctl, void __user *argp)
 {
 	long ext;
 	int r;
@@ -111,12 +131,16 @@ static inline bool kvm_pkvm_ioctl_allowed(struct kvm *kvm, unsigned int ioctl)
 	if (r < 0)
 		return false;
 
-	return kvm_pkvm_ext_allowed(kvm, ext);
+	if (kvm_pkvm_ext_allowed(kvm, ext))
+		return true;
+
+	return __ioctl_is_smccc_filter(ioctl, argp);
 }
 
 enum pkvm_moveable_reg_type {
 	PKVM_MREG_MEMORY,
 	PKVM_MREG_PROTECTED_RANGE,
+	PKVM_MREG_ASSIGN_MMIO,
 };
 
 struct pkvm_moveable_reg {
@@ -216,18 +240,17 @@ static inline unsigned long hyp_s1_pgtable_pages(void)
 
 static inline unsigned long host_s2_pgtable_pages(void)
 {
-	unsigned long res;
-
 	/*
 	 * Include an extra 16 pages to safely upper-bound the worst case of
 	 * concatenated pgds.
 	 */
-	res = __hyp_pgtable_moveable_regs_pages() + 16;
+	return __hyp_pgtable_moveable_regs_pages() + 16;
+}
 
+static inline unsigned long host_s2_mmio_pgtable_pages(void)
+{
 	/* Allow 1 GiB for non-moveable regions */
-	res += __hyp_pgtable_max_pages(SZ_1G >> PAGE_SHIFT);
-
-	return res;
+	return __hyp_pgtable_max_pages(SZ_1G >> PAGE_SHIFT);
 }
 
 #define KVM_FFA_MBOX_NR_PAGES		1
@@ -303,6 +326,7 @@ struct pkvm_mapping {
 		struct rb_node node;
 		struct list_head list;
 	};
+	struct file *file;
 	u64 gfn;
 	u64 pfn;
 	struct {
@@ -316,6 +340,7 @@ void pkvm_mapping_remove(struct pkvm_mapping *node, struct rb_root_cached *root)
 struct pkvm_mapping *pkvm_mapping_iter_first(struct rb_root_cached *root, u64 start, u64 last);
 struct pkvm_mapping *pkvm_mapping_iter_next(struct pkvm_mapping *node, u64 start, u64 last);
 struct pkvm_mapping *pkvm_mapping_subtree_search(struct pkvm_mapping *node, u64 start, u64 last);
+void pkvm_release_mapping(struct pkvm_mapping *mapping, bool dirty);
 
 static inline size_t pkvm_hyp_req_arg_size(u8 type)
 {
@@ -328,6 +353,8 @@ static inline size_t pkvm_hyp_req_arg_size(u8 type)
 	case PKVM_HYP_REQ_HYP_ALLOC_SELFTEST:
 	case PKVM_HYP_REQ_IOMMU_ALLOC:
 		return sizeof(req->mem);
+	case PKVM_HYP_REQ_MEM_HOST_S2:
+		return 0;
 	default:
 		WARN_ON(1);
 	}
@@ -405,6 +432,12 @@ int __pkvm_handle_smccc_req(struct arm_smccc_res *res, void *arg);
 	} while (!__ret);									\
 	__ret;											\
 })
+
+#ifdef CONFIG_CMA
+int pkvm_host_stage2_topup(void);
+#else
+static inline int pkvm_host_stage2_topup(void) { return -EINVAL; }
+#endif
 
 int pkvm_pgtable_stage2_init(struct kvm_pgtable *pgt, struct kvm_s2_mmu *mmu,
 			     struct kvm_pgtable_mm_ops *mm_ops,

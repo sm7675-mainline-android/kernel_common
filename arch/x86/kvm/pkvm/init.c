@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0
 #include <linux/kvm_host.h>
+#include <asm/fpu/xstate.h>
 #include <asm/kvm_pkvm.h>
+#include "../cpuid.h"
+#include "../x86.h"
 #include "early_alloc.h"
+#include "fpu.h"
+#include "gsmi.h"
 #include "init.h"
 #include "lapic.h"
 #include "memory.h"
@@ -14,6 +19,10 @@
  * process.
  */
 const struct pkvm_init_ops *init_ops;
+
+bool pvmfw_present;
+phys_addr_t pvmfw_base;
+phys_addr_t pvmfw_size;
 
 static void *hyp_pgt_base;
 static void *host_pgt_base;
@@ -174,6 +183,22 @@ static int create_hyp_mmu(const struct pkvm_mem_info infos[], int nr_infos)
 	if (ret)
 		return ret;
 
+	if (pvmfw_present) {
+		ret = pkvm_hyp_mmu_map((unsigned long)__pkvm_va(pvmfw_base),
+				       pvmfw_base, pvmfw_size,
+				       (u64)pgprot_val(PAGE_KERNEL_RO));
+		if (ret)
+			return ret;
+	}
+
+	if (pkvm_ramoops_console_size) {
+		ret = pkvm_hyp_mmu_map((unsigned long)__pkvm_va(pkvm_ramoops_console_pa),
+				       pkvm_ramoops_console_pa, pkvm_ramoops_console_size,
+				       (u64)pgprot_val(PAGE_KERNEL));
+		if (ret)
+			return ret;
+	}
+
 	/*
 	 * Load the hypervisor's MMU on this CPU before switching to the pKVM
 	 * buddy allocator, as the latter relies on the pKVM vmemmap mapped in
@@ -188,6 +213,7 @@ static int create_hyp_mmu(const struct pkvm_mem_info infos[], int nr_infos)
 static int initialize_global(struct pkvm_mem_info infos[], int nr_infos)
 {
 	host_mmu_init_fn_t host_mmu_init_fn = init_ops ? init_ops->host_mmu_init : NULL;
+	hyp_global_init_fn_t hyp_global_init = init_ops ? init_ops->hyp_global_init : NULL;
 	struct pkvm_mem_info tmp_infos[TMP_NR_INFOS];
 	phys_addr_t mem_base = INVALID_PAGE;
 	unsigned long mem_size = 0;
@@ -224,8 +250,24 @@ static int initialize_global(struct pkvm_mem_info infos[], int nr_infos)
 	if (ret)
 		return ret;
 
-	return pkvm_host_mmu_init(host_pgt_base, pkvm_host_pgtable_pages(),
-				  tmp_infos, nr_infos, host_mmu_init_fn);
+	ret = pkvm_host_mmu_init(host_pgt_base, pkvm_host_pgtable_pages(),
+				 tmp_infos, nr_infos, host_mmu_init_fn);
+	if (ret)
+		return ret;
+
+	pkvm_setup_xstate_cache();
+
+	/*
+	 * Initialize KVM cpuid_xstate_sizes to support CPUID emulation for the
+	 * guest VMs.
+	 */
+	kvm_init_xstate_sizes();
+
+	ret = pkvm_init_gsmi();
+	if (ret)
+		return ret;
+
+	return hyp_global_init ? hyp_global_init() : 0;
 }
 
 int pkvm_init(struct pkvm_mem_info infos[], int nr_infos)
@@ -267,7 +309,21 @@ int pkvm_init(struct pkvm_mem_info infos[], int nr_infos)
 	if (ret)
 		return ret;
 
+	ret = pkvm_init_percpu_fpu();
+	if (ret)
+		return ret;
+
+	/*
+	 * Must be called after fpu initialization, as the latter affects
+	 * the fpu related bits in the supported cpuid leaves.
+	 */
+	ret = pkvm_init_cpuid();
+	if (ret)
+		return ret;
+
 	pkvm_vcpu_perf_init(this_cpu_read(host_vcpu));
+
+	kvm_user_return_msr_cpu_online();
 
 	this_cpu_write(cpu_initialized, true);
 	return 0;

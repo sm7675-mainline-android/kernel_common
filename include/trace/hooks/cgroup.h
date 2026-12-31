@@ -7,12 +7,23 @@
 #define _TRACE_HOOK_CGROUP_H
 #include <trace/hooks/vendor_hooks.h>
 
+struct cgroup;
 struct cgroup_taskset;
 struct cgroup_subsys;
 struct cgroup_subsys_state;
+struct task_struct;
+
+DECLARE_HOOK(android_vh_cgroup_set_task,
+	TP_PROTO(int ret, struct cgroup *cgrp, struct task_struct *task, bool threadgroup),
+	TP_ARGS(ret, cgrp, task, threadgroup));
+
 DECLARE_HOOK(android_vh_cgroup_attach,
 	TP_PROTO(struct cgroup_subsys *ss, struct cgroup_taskset *tset),
 	TP_ARGS(ss, tset));
+
+DECLARE_RESTRICTED_HOOK(android_rvh_cgroup_force_kthread_migration,
+	TP_PROTO(struct task_struct *tsk, struct cgroup *dst_cgrp, bool *force_migration),
+	TP_ARGS(tsk, dst_cgrp, force_migration), 1);
 
 DECLARE_RESTRICTED_HOOK(android_rvh_cpu_cgroup_attach,
 	TP_PROTO(struct cgroup_taskset *tset),

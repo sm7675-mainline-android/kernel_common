@@ -137,6 +137,11 @@ enum kvm_invalid_pte_type {
 	 * A guest MMIO mapping registered via the MMIO guard.
 	 */
 	KVM_GUEST_INVALID_PTE_TYPE_MMIO,
+
+	/*
+	 * A guest IPA range where MODULE_OWNED pages are accepted.
+	 */
+	KVM_GUEST_INVALID_PTE_TYPE_ACCEPT_MODULE,
 };
 
 static inline bool kvm_pte_valid(kvm_pte_t pte)
@@ -316,7 +321,6 @@ enum kvm_pgtable_prot {
 	KVM_PGTABLE_PROT_SW2			= BIT(57),
 	KVM_PGTABLE_PROT_SW3			= BIT(58),
 };
-
 #define KVM_PGTABLE_PROT_RW	(KVM_PGTABLE_PROT_R | KVM_PGTABLE_PROT_W)
 #define KVM_PGTABLE_PROT_RWX	(KVM_PGTABLE_PROT_RW | KVM_PGTABLE_PROT_X)
 
@@ -755,6 +759,7 @@ int kvm_pgtable_stage2_map(struct kvm_pgtable *pgt, u64 addr, u64 size,
  *		@annotation[0] and @annotation[63:60] must be 0.
  * 		@annotation[59:1] is stored in the page tables, along
  *		with @type.
+ * @force_pte:	Force annotations to PAGE_SIZE granularity.
  *
  * By default, all page-tables are owned by identifier 0. This function can be
  * used to mark portions of the IPA space as owned by other entities. When a
@@ -765,7 +770,7 @@ int kvm_pgtable_stage2_map(struct kvm_pgtable *pgt, u64 addr, u64 size,
  */
 int kvm_pgtable_stage2_annotate(struct kvm_pgtable *pgt, u64 addr, u64 size,
 				void *mc, enum kvm_invalid_pte_type type,
-				kvm_pte_t annotation);
+				kvm_pte_t annotation, bool force_pte);
 
 /**
  * kvm_pgtable_stage2_unmap() - Remove a mapping from a guest stage-2 page-table.

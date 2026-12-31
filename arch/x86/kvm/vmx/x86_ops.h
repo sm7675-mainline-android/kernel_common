@@ -11,6 +11,10 @@ __init int vmx_hardware_setup(void);
 
 extern struct kvm_x86_ops vt_x86_ops __initdata;
 extern struct kvm_x86_init_ops vt_init_ops __initdata;
+#ifdef CONFIG_PKVM_INTEL
+extern struct kvm_x86_ops pkvm_host_vt_x86_ops __initdata;
+extern struct kvm_x86_init_ops pkvm_host_vt_init_ops __initdata;
+#endif
 
 void vmx_hardware_unsetup(void);
 int vmx_check_processor_compat(void);
@@ -95,6 +99,7 @@ int vmx_interrupt_allowed(struct kvm_vcpu *vcpu, bool for_injection);
 int vmx_nmi_allowed(struct kvm_vcpu *vcpu, bool for_injection);
 bool vmx_get_nmi_mask(struct kvm_vcpu *vcpu);
 void vmx_set_nmi_mask(struct kvm_vcpu *vcpu, bool masked);
+void vmx_clear_hlt(struct kvm_vcpu *vcpu);
 void vmx_enable_nmi_window(struct kvm_vcpu *vcpu);
 void vmx_enable_irq_window(struct kvm_vcpu *vcpu);
 void vmx_update_cr8_intercept(struct kvm_vcpu *vcpu, int tpr, int irr);
@@ -160,6 +165,10 @@ void tdx_flush_tlb_current(struct kvm_vcpu *vcpu);
 void tdx_flush_tlb_all(struct kvm_vcpu *vcpu);
 void tdx_load_mmu_pgd(struct kvm_vcpu *vcpu, hpa_t root_hpa, int root_level);
 int tdx_gmem_max_mapping_level(struct kvm *kvm, kvm_pfn_t pfn, bool is_private);
+#endif
+
+#ifdef __PKVM_HYP__
+void pkvm_vmx_prepare_switch_to_host(struct kvm_vcpu *vcpu);
 #endif
 
 #endif /* __KVM_X86_VMX_X86_OPS_H */

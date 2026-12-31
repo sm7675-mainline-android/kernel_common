@@ -11,6 +11,8 @@
  * mechanism for vendor modules to hook and extend functionality
  */
 struct file;
+struct timespec64;
+
 DECLARE_HOOK(android_vh_check_mmap_file,
 	TP_PROTO(const struct file *file, unsigned long prot,
 		unsigned long flag, unsigned long ret),
@@ -19,6 +21,10 @@ DECLARE_HOOK(android_vh_check_mmap_file,
 DECLARE_HOOK(android_vh_check_file_open,
 	TP_PROTO(const struct file *file),
 	TP_ARGS(file));
+
+DECLARE_HOOK(android_vh_check_nanosleep_syscall,
+	TP_PROTO(struct timespec64 *tu),
+	TP_ARGS(tu));
 
 #endif /* _TRACE_HOOK_SYSCALL_CHECK_H */
 /* This part must be outside protection */

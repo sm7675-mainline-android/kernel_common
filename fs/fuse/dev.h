@@ -23,6 +23,7 @@ struct fuse_chan_param {
 	unsigned int max_write;
 	unsigned int max_pages;
 	bool io_uring_enabled;
+	bool bpf_backing_allowed;
 };
 
 struct fuse_chan *fuse_chan_new(void);

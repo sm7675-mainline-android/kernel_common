@@ -245,6 +245,9 @@ struct fuse_chan {
 	/** Is interrupt not implemented by fs? */
 	bool no_interrupt;
 
+	/* Allow FUSE-BPF lookup backing replies on this channel */
+	bool bpf_backing_allowed;
+
 	/* Use io_uring for communication */
 	unsigned int io_uring;
 

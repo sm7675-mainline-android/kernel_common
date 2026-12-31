@@ -72,6 +72,7 @@
   _dev_printk
   __dev_queue_xmit
   _dev_warn
+  disable_work_sync
   dma_buf_export
   dma_fence_context_alloc
   dma_fence_init
@@ -939,6 +940,11 @@
   vlan_vids_add_by_dev
   vlan_vids_del_by_dev
 
+# required by pkvm_iommu_temp.ko
+  pkvm_iommu_register_driver
+  pkvm_iommu_register_hyp_ops
+  __pkvm_load_el2_module
+
 # required by pl111_drm.ko
   __clk_get_name
   clk_hw_get_parent
@@ -968,7 +974,6 @@
   device_link_add
   device_link_remove
   device_remove_groups
-  disable_work_sync
   i2c_adapter_type
   i2c_bus_type
   i2c_client_type
@@ -1300,8 +1305,10 @@
   __cpuhp_state_remove_instance
   cpus_read_lock
   cpus_read_unlock
+  disable_work
   dql_completed
   dql_reset
+  enable_work
   eth_commit_mac_addr_change
   eth_prepare_mac_addr_change
   ethtool_sprintf

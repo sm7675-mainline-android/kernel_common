@@ -1653,6 +1653,7 @@ static void process_init_reply(struct fuse_args *args, int error)
 			.max_write = fc->max_write,
 			.max_pages = fc->max_pages,
 			.io_uring_enabled = io_uring_enabled,
+			.bpf_backing_allowed = fuse_bpf_backing_allowed(fc),
 		};
 		fuse_chan_set_initialized(fc->chan, &cp);
 	}

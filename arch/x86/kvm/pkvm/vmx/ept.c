@@ -19,7 +19,7 @@
 static struct pkvm_pgtable *host_ept;
 static struct pkvm_pool host_ept_pool;
 
-static void *host_ept_zalloc_page(void)
+static void *host_ept_zalloc_page(struct pkvm_memcache *mc)
 {
 	return pkvm_alloc_pages(&host_ept_pool, 0);
 }
@@ -53,6 +53,11 @@ static bool ept_pte_present(void *ptep)
 	return !!(val & VMX_EPT_RWX_MASK);
 }
 
+static bool ept_pte_annotated(void *ptep)
+{
+	return !ept_pte_present(ptep) && *(u64 *)ptep != 0;
+}
+
 static bool ept_pte_huge(void *ptep)
 {
 	return is_large_pte(*(u64 *)ptep);
@@ -61,6 +66,24 @@ static bool ept_pte_huge(void *ptep)
 static void ept_pte_mkhuge(void *ptep)
 {
 	*(u64 *)ptep |= PT_PAGE_SIZE_MASK;
+}
+
+static bool ept_pte_young(void *ptep)
+{
+	u64 val = READ_ONCE(*(u64 *)ptep);
+
+	return !!(val & VMX_EPT_ACCESS_BIT);
+}
+
+static void ept_pte_mkold(void *ptep)
+{
+	/*
+	 * NOTE: non-atomic update may clobber the dirty bit which could be
+	 * concurrently set by hardware. That is fine, since pKVM does not use
+	 * the dirty bit, so use non-atomic update to keep it faster. If pKVM
+	 * ever starts relying on the dirty bit, change this to atomic64_and().
+	 */
+	*(u64 *)ptep &= ~VMX_EPT_ACCESS_BIT;
 }
 
 static unsigned long ept_pte_to_phys(void *ptep)
@@ -162,6 +185,26 @@ static void host_ept_flush_tlb(struct pkvm_pgtable *pgt,
 		pkvm_wait_vcpu_kicked_out(vcpu);
 }
 
+static void guest_ept_flush_tlb(struct pkvm_pgtable *pgt,
+				unsigned long vaddr, unsigned long size)
+{
+	struct pkvm_vm *pkvm_vm = pgt_to_pkvm(pgt);
+	struct kvm_vcpu *vcpu;
+	int i;
+
+	pkvm_spin_lock(&pkvm_vm->lock);
+
+	for_each_pkvm_guest_vcpu(i, vcpu, pkvm_vm) {
+		kvm_make_request(KVM_REQ_TLB_FLUSH_CURRENT, vcpu);
+		pkvm_kick_vcpu(vcpu);
+	}
+
+	for_each_pkvm_guest_vcpu(i, vcpu, pkvm_vm)
+		pkvm_wait_vcpu_kicked_out(vcpu);
+
+	pkvm_spin_unlock(&pkvm_vm->lock);
+}
+
 static u64 ept_pgstate_mask(void)
 {
 	return EPT_PAGE_STATE_MASK;
@@ -187,6 +230,7 @@ static enum pkvm_page_state ept_pte_pgstate(void *ptep)
 
 static const struct pkvm_pgtable_ops host_ept_pgt_ops = {
 	.pte_present = ept_pte_present,
+	.pte_annotated = ept_pte_annotated,
 	.pte_huge = ept_pte_huge,
 	.pte_mkhuge = ept_pte_mkhuge,
 	.pte_to_phys = ept_pte_to_phys,
@@ -202,6 +246,31 @@ static const struct pkvm_pgtable_ops host_ept_pgt_ops = {
 	.pte_set = ept_pte_set,
 	.pte_get = ept_pte_get,
 	.flush_tlb = host_ept_flush_tlb,
+	.pte_mk_pgstate = ept_pte_mk_pgstate,
+	.pte_pgstate = ept_pte_pgstate,
+	.pgstate_mask = ept_pgstate_mask,
+};
+
+static const struct pkvm_pgtable_ops guest_ept_pgt_ops = {
+	.pte_present = ept_pte_present,
+	.pte_annotated = ept_pte_annotated,
+	.pte_huge = ept_pte_huge,
+	.pte_mkhuge = ept_pte_mkhuge,
+	.pte_young = ept_pte_young,
+	.pte_mkold = ept_pte_mkold,
+	.pte_to_phys = ept_pte_to_phys,
+	.pte_to_prot = ept_pte_to_prot,
+	.calc_pte_perm = ept_calc_pte_perm,
+	.calc_pte_memtype = ept_calc_pte_memtype,
+	.vaddr_to_index = ept_pte_to_index,
+	.level_to_size = ept_level_to_size,
+	.level_to_mask = ept_level_to_mask,
+	.pte_is_leaf = ept_pte_is_leaf,
+	.pte_size = ept_pte_size,
+	.pte_count = ept_pte_count,
+	.pte_set = ept_pte_set,
+	.pte_get = ept_pte_get,
+	.flush_tlb = guest_ept_flush_tlb,
 	.pte_mk_pgstate = ept_pte_mk_pgstate,
 	.pte_pgstate = ept_pte_pgstate,
 	.pgstate_mask = ept_pgstate_mask,
@@ -365,4 +434,22 @@ void pkvm_flush_host_ept(void)
 		return;
 
 	ept_sync_context(construct_host_eptp(host_ept));
+}
+
+void pkvm_guest_ept_setup(void)
+{
+	struct pkvm_pgtable_cap cap = {
+		.level = cpu_has_vmx_ept_5levels() ? 5 : 4,
+		.allowed_pgsz = 1 << PG_LEVEL_4K,
+		.table_prot = VMX_EPT_RWX_MASK,
+		.coalesce_on_map = true,
+		.flush_tlb_lazy = true,
+	};
+
+	if (cpu_has_vmx_ept_2m_page())
+		cap.allowed_pgsz |= 1 << PG_LEVEL_2M;
+	if (cpu_has_vmx_ept_1g_page())
+		cap.allowed_pgsz |= 1 << PG_LEVEL_1G;
+
+	pkvm_guest_mmu_setup(&guest_ept_pgt_ops, cap);
 }

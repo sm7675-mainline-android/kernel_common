@@ -50,6 +50,7 @@
 #include <linux/kprobes.h>
 #include <linux/debugfs.h>
 #include <trace/events/kmem.h>
+#include <trace/hooks/mm.h>
 
 #include "internal.h"
 #include "page_alloc.h"
@@ -1069,7 +1070,9 @@ unsigned long get_each_kmemcache_object(struct kmem_cache *s,
 		spin_lock_irqsave(&n->list_lock, flags);
 		list_for_each_entry(slab, &n->partial, slab_list) {
 			for_each_object(p, s, slab_address(slab), slab->objects) {
+				metadata_access_enable();
 				ret = fn(s, p, private);
+				metadata_access_disable();
 				if (ret) {
 					spin_unlock_irqrestore(&n->list_lock, flags);
 					return ret;
@@ -1079,7 +1082,9 @@ unsigned long get_each_kmemcache_object(struct kmem_cache *s,
 #ifdef CONFIG_SLUB_DEBUG
 		list_for_each_entry(slab, &n->full, slab_list) {
 			for_each_object(p, s, slab_address(slab), slab->objects) {
+				metadata_access_enable();
 				ret = fn(s, p, private);
+				metadata_access_disable();
 				if (ret) {
 					spin_unlock_irqrestore(&n->list_lock, flags);
 					return ret;
@@ -3384,6 +3389,9 @@ static inline struct slab *alloc_slab_page(gfp_t flags, int node,
 	if (page_is_pfmemalloc(page))
 		slab_set_pfmemalloc(slab);
 
+	if (likely(allow_spin))
+		trace_android_vh_slab_folio_alloced(order, flags);
+
 	return slab;
 }
 
@@ -5024,6 +5032,8 @@ out:
 	 */
 	slab_post_alloc_hook(s, gfpflags, 1, &object, ac);
 
+	trace_android_vh_slab_alloc_node(object, ac->caller_addr, s);
+
 	return object;
 }
 
@@ -6535,6 +6545,7 @@ void slab_free(struct kmem_cache *s, struct slab *slab, void *object,
 	memcg_slab_free_hook(s, slab, &object, 1);
 	alloc_tagging_slab_free_hook(s, slab, &object, 1);
 
+	trace_android_vh_slab_free(addr, s);
 	if (unlikely(!slab_free_hook(s, object, slab_want_init_on_free(s), false)))
 		return;
 
@@ -6573,6 +6584,9 @@ void slab_free_bulk(struct kmem_cache *s, struct slab *slab, void *head,
 		__slab_free(s, slab, head, tail, cnt, addr);
 		stat_add(s, FREE_SLOWPATH, cnt);
 	}
+
+	trace_android_vh_slab_free(addr, s);
+
 }
 
 #ifdef CONFIG_SLUB_RCU_DEBUG
@@ -7022,6 +7036,8 @@ static gfp_t kmalloc_gfp_adjust(gfp_t flags, size_t size)
 		/* nofail semantic is implemented by the vmalloc fallback */
 		flags &= ~__GFP_NOFAIL;
 	}
+	if (size > 0)
+		trace_android_vh_adjust_kvmalloc_flags(get_order(size), &flags);
 
 	return flags;
 }

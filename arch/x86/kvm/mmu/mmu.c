@@ -58,6 +58,7 @@
 #include <asm/spec-ctrl.h>
 #include <asm/svm.h>
 #include <asm/vmx.h>
+#include <asm/kvm_pkvm.h>
 
 #include "trace.h"
 
@@ -1668,6 +1669,88 @@ static bool __kvm_rmap_zap_gfn_range(struct kvm *kvm,
 				 start, end - 1, can_yield, true, flush);
 }
 
+#ifdef CONFIG_PKVM_X86
+static bool __pkvm_unmap_gfn_range(struct kvm *kvm, gfn_t start, gfn_t end,
+				   bool can_yield)
+{
+	lockdep_assert_held_write(&kvm->mmu_lock);
+
+	if (pkvm_is_protected_vm(kvm))
+		return false;
+
+	while (start < end) {
+		struct pkvm_mapping *m;
+		int err;
+
+		/*
+		 * Since mmu_lock may be dropped when yielding, the interval tree
+		 * may be rebuilt between iterations. To walk the range safely,
+		 * retrieve the first mapping in the remaining range anew on every
+		 * iteration, rather than use for_each_pkvm_mapping().
+		 */
+		m = pkvm_mapping_iter_first(&kvm->arch.pkvm.mappings, start, end - 1);
+		if (!m)
+			break;
+
+		err = pkvm_hypercall(vm_mmu_unmap, kvm->arch.pkvm.handle,
+				     m->gfn << PAGE_SHIFT,
+				     m->nr_pages << PAGE_SHIFT);
+		WARN_ONCE(err, "pkvm unmap gfn[%llx..%llx] failed, err = %d\n",
+			  m->gfn, m->gfn + m->nr_pages, err);
+
+		start = m->gfn + m->nr_pages;
+
+		pkvm_mapping_remove(m, &kvm->arch.pkvm.mappings);
+		kfree(m);
+
+		if (can_yield && start < end)
+			cond_resched_rwlock_write(&kvm->mmu_lock);
+	}
+
+	/* pKVM itself always flushes TLB on unmap */
+	return false;
+}
+
+static bool pkvm_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range)
+{
+	return __pkvm_unmap_gfn_range(kvm, range->start, range->end,
+				      range->may_block);
+}
+
+static bool pkvm_age_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range,
+			       bool mkold)
+{
+	struct pkvm_mapping *m;
+	bool young = false;
+
+	if (pkvm_is_protected_vm(kvm))
+		return false;
+
+	read_lock(&kvm->mmu_lock);
+
+	for_each_pkvm_mapping(kvm, range->start, range->end, m) {
+		int ret = pkvm_hypercall(vm_mmu_age, kvm->arch.pkvm.handle,
+					 m->gfn << PAGE_SHIFT,
+					 m->nr_pages << PAGE_SHIFT,
+					 mkold);
+		if (ret < 0) {
+			WARN_ONCE(1, "pkvm %s gfn[%llx..%llx] failed, err = %d\n",
+				  mkold ? "age" : "test_age",
+				  m->gfn, m->gfn + m->nr_pages, ret);
+			continue;
+		}
+
+		young |= ret;
+		if (young && !mkold)
+			break;
+	}
+
+	read_unlock(&kvm->mmu_lock);
+
+	return young;
+}
+#endif /* CONFIG_PKVM_X86 */
+
 bool kvm_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range)
 {
 	bool flush = false;
@@ -1682,6 +1765,11 @@ bool kvm_unmap_gfn_range(struct kvm *kvm, struct kvm_gfn_range *range)
 	 */
 	lockdep_assert_once(kvm->mmu_invalidate_in_progress ||
 			    lockdep_is_held(&kvm->slots_lock));
+
+#ifdef CONFIG_PKVM_X86
+	if (enable_pkvm)
+		flush = pkvm_unmap_gfn_range(kvm, range);
+#endif
 
 	if (kvm_memslots_have_rmaps(kvm))
 		flush = __kvm_rmap_zap_gfn_range(kvm, range->slot,
@@ -1783,12 +1871,18 @@ static bool kvm_rmap_age_gfn_range(struct kvm *kvm,
 
 static bool kvm_may_have_shadow_mmu_sptes(struct kvm *kvm)
 {
-	return !tdp_mmu_enabled || READ_ONCE(kvm->arch.indirect_shadow_pages);
+	return (!tdp_mmu_enabled || READ_ONCE(kvm->arch.indirect_shadow_pages)) &&
+	       !enable_pkvm;
 }
 
 bool kvm_age_gfn(struct kvm *kvm, struct kvm_gfn_range *range)
 {
 	bool young = false;
+
+#ifdef CONFIG_PKVM_X86
+	if (enable_pkvm)
+		young = pkvm_age_gfn_range(kvm, range, true);
+#endif
 
 	if (tdp_mmu_enabled)
 		young = kvm_tdp_mmu_age_gfn_range(kvm, range);
@@ -1802,6 +1896,11 @@ bool kvm_age_gfn(struct kvm *kvm, struct kvm_gfn_range *range)
 bool kvm_test_age_gfn(struct kvm *kvm, struct kvm_gfn_range *range)
 {
 	bool young = false;
+
+#ifdef CONFIG_PKVM_X86
+	if (enable_pkvm)
+		young = pkvm_age_gfn_range(kvm, range, false);
+#endif
 
 	if (tdp_mmu_enabled)
 		young = kvm_tdp_mmu_test_age_gfn(kvm, range);
@@ -4654,6 +4753,9 @@ static int __kvm_mmu_faultin_pfn(struct kvm_vcpu *vcpu,
 	if (fault->is_private || kvm_memslot_is_gmem_only(fault->slot))
 		return kvm_mmu_faultin_pfn_gmem(vcpu, fault);
 
+	if (pkvm_is_protected_vcpu(vcpu))
+		foll |= FOLL_WRITE;
+
 	foll |= FOLL_NOWAIT;
 	fault->pfn = __kvm_faultin_pfn(fault->slot, fault->gfn, foll,
 				       &fault->map_writable, &fault->refcounted_page);
@@ -4817,22 +4919,24 @@ static int kvm_mmu_faultin_pfn(struct kvm_vcpu *vcpu,
 static bool is_page_fault_stale(struct kvm_vcpu *vcpu,
 				struct kvm_page_fault *fault)
 {
-	struct kvm_mmu_page *sp = root_to_sp(vcpu->arch.mmu->root.hpa);
+	if (!enable_pkvm) {
+		struct kvm_mmu_page *sp = root_to_sp(vcpu->arch.mmu->root.hpa);
 
-	/* Special roots, e.g. pae_root, are not backed by shadow pages. */
-	if (sp && is_obsolete_sp(vcpu->kvm, sp))
-		return true;
+		/* Special roots, e.g. pae_root, are not backed by shadow pages. */
+		if (sp && is_obsolete_sp(vcpu->kvm, sp))
+			return true;
 
-	/*
-	 * Roots without an associated shadow page are considered invalid if
-	 * there is a pending request to free obsolete roots.  The request is
-	 * only a hint that the current root _may_ be obsolete and needs to be
-	 * reloaded, e.g. if the guest frees a PGD that KVM is tracking as a
-	 * previous root, then __kvm_mmu_prepare_zap_page() signals all vCPUs
-	 * to reload even if no vCPU is actively using the root.
-	 */
-	if (!sp && kvm_test_request(KVM_REQ_MMU_FREE_OBSOLETE_ROOTS, vcpu))
-		return true;
+		/*
+		 * Roots without an associated shadow page are considered invalid if
+		 * there is a pending request to free obsolete roots.  The request is
+		 * only a hint that the current root _may_ be obsolete and needs to be
+		 * reloaded, e.g. if the guest frees a PGD that KVM is tracking as a
+		 * previous root, then __kvm_mmu_prepare_zap_page() signals all vCPUs
+		 * to reload even if no vCPU is actively using the root.
+		 */
+		if (!sp && kvm_test_request(KVM_REQ_MMU_FREE_OBSOLETE_ROOTS, vcpu))
+			return true;
+	}
 
 	/*
 	 * Check for a relevant mmu_notifier invalidation event one last time
@@ -4973,11 +5077,141 @@ out_unlock:
 }
 #endif
 
+#ifdef CONFIG_PKVM_X86
+static unsigned long pkvm_mmu_cache_min_pages(void)
+{
+	/*
+	 * Minimum number of pages required to install stage-2 translation.
+	 * The root page table was pre-allocated during per-vm pool creation.
+	 */
+	return kvm_mmu_get_max_tdp_level() - 1;
+}
+
+static gfn_t __pkvm_mapping_start(struct pkvm_mapping *m)
+{
+	return m->gfn;
+}
+
+static gfn_t __pkvm_mapping_end(struct pkvm_mapping *m)
+{
+	return m->gfn + m->nr_pages - 1;
+}
+
+INTERVAL_TREE_DEFINE(struct pkvm_mapping, node, gfn_t, __subtree_last,
+		     __pkvm_mapping_start, __pkvm_mapping_end, , pkvm_mapping)
+
+static int pkvm_page_fault(struct kvm_vcpu *vcpu, struct kvm_page_fault *fault)
+{
+	struct pkvm_mapping *mapping, *old_mapping;
+	gfn_t base_gfn;
+	gfn_t nr_pages;
+	int r;
+
+	r = kvm_mmu_faultin_pfn(vcpu, fault, ACC_ALL);
+	if (r != RET_PF_CONTINUE) {
+		/* MMIO emulation works for non-protected VMs only. */
+		if (unlikely(pkvm_is_protected_vcpu(vcpu) && r == RET_PF_EMULATE))
+			return -EFAULT;
+
+		if (unlikely(r != RET_PF_EMULATE && r != RET_PF_RETRY &&
+			     r != -EINTR && r != -EAGAIN && r != -EFAULT)) {
+			pr_warn_ratelimited("pkvm: unexpected page fault result %d\n", r);
+			WARN_ON_ONCE(1);
+		}
+		return r;
+	}
+
+	WARN_ON_ONCE(!fault->slot);
+
+	r = kvm_topup_pkvm_memcache(&vcpu->arch.pkvm.guest_mmu_memcache,
+				    pkvm_mmu_cache_min_pages());
+	if (r)
+		goto out_release_pfn;
+
+	/* Allocate non-atomically before taking mmu_lock. */
+	mapping = kzalloc(sizeof(struct pkvm_mapping), GFP_KERNEL_ACCOUNT);
+	if (!mapping) {
+		r = -ENOMEM;
+		goto out_release_pfn;
+	}
+
+	r = RET_PF_RETRY;
+	write_lock(&vcpu->kvm->mmu_lock);
+
+	if (is_page_fault_stale(vcpu, fault))
+		goto out_unlock;
+
+	kvm_mmu_hugepage_adjust(vcpu, fault);
+
+	base_gfn = gfn_round_for_level(fault->gfn, fault->goal_level);
+	nr_pages = KVM_PAGES_PER_HPAGE(fault->goal_level);
+
+	old_mapping = pkvm_mapping_iter_first(&vcpu->kvm->arch.pkvm.mappings,
+					      base_gfn, base_gfn + nr_pages - 1);
+	if (old_mapping) {
+		r = RET_PF_SPURIOUS;
+		if (WARN_ON_ONCE(old_mapping->gfn != base_gfn ||
+				 old_mapping->pfn != fault->pfn ||
+				 old_mapping->nr_pages != nr_pages))
+			r = -EFAULT;
+		goto out_unlock;
+	}
+
+	r = pkvm_hypercall(vm_mmu_map,
+			   base_gfn << PAGE_SHIFT, fault->pfn << PAGE_SHIFT,
+			   nr_pages << PAGE_SHIFT, fault->map_writable);
+	if (r)
+		goto out_unlock;
+
+	r = RET_PF_FIXED;
+
+	mapping->gfn = base_gfn;
+	mapping->pfn = fault->pfn;
+	mapping->nr_pages = nr_pages;
+
+	if (pkvm_is_protected_vcpu(vcpu)) {
+		if (WARN_ON_ONCE(!fault->refcounted_page)) {
+			r = -EFAULT;
+			goto out_unlock;
+		}
+
+		/*
+		 * Pin pVM's page to prevent kernel from trying to swap or
+		 * migrate it.
+		 *
+		 * FIXME: this still doesn't fully prevent kernel from trying
+		 * to access this page in all cases. We should eventually
+		 * switch to guest_memfd instead.
+		 */
+		get_page(fault->refcounted_page);
+		mapping->pinned_page = fault->refcounted_page;
+	}
+
+	pkvm_mapping_insert(mapping, &vcpu->kvm->arch.pkvm.mappings);
+
+out_unlock:
+	kvm_mmu_finish_page_fault(vcpu, fault, r);
+	write_unlock(&vcpu->kvm->mmu_lock);
+
+	if (r != RET_PF_FIXED)
+		kfree(mapping);
+	return r;
+out_release_pfn:
+	kvm_release_faultin_page(vcpu->kvm, fault->refcounted_page,
+				 true, fault->map_writable);
+	return r;
+}
+#endif /* CONFIG_PKVM_X86 */
+
 static int kvm_tdp_page_fault(struct kvm_vcpu *vcpu, struct kvm_page_fault *fault)
 {
 #ifdef CONFIG_X86_64
 	if (tdp_mmu_enabled)
 		return kvm_tdp_mmu_page_fault(vcpu, fault);
+#endif
+#ifdef CONFIG_PKVM_X86
+	if (enable_pkvm)
+		return pkvm_page_fault(vcpu, fault);
 #endif
 
 	return direct_page_fault(vcpu, fault);
@@ -5921,6 +6155,9 @@ static union kvm_cpu_role kvm_calc_cpu_role(struct kvm_vcpu *vcpu,
 		return role;
 	}
 
+	if (KVM_BUG_ON(____is_efer_lma(regs) && !____is_cr4_pae(regs), vcpu->kvm))
+		*(u64 *)&regs->efer &= ~EFER_LMA;
+
 	role.base.efer_nx = ____is_efer_nx(regs);
 	role.base.cr0_wp = ____is_cr0_wp(regs);
 	role.base.cr4_smep = ____is_cr4_smep(regs);
@@ -6231,6 +6468,12 @@ int kvm_mmu_load(struct kvm_vcpu *vcpu)
 {
 	int r;
 
+	if (enable_pkvm) {
+		vcpu->arch.mmu->root.hpa = 0;	/* fake valid hpa */
+		kvm_mmu_load_pgd(vcpu);
+		return 0;
+	}
+
 	r = mmu_topup_memory_caches(vcpu, !vcpu->arch.mmu->root_role.direct);
 	if (r)
 		goto out;
@@ -6263,6 +6506,11 @@ out:
 void kvm_mmu_unload(struct kvm_vcpu *vcpu)
 {
 	struct kvm *kvm = vcpu->kvm;
+
+	if (enable_pkvm) {
+		vcpu->arch.mmu->root.hpa = INVALID_PAGE;
+		return;
+	}
 
 	kvm_mmu_free_roots(kvm, &vcpu->arch.root_mmu, KVM_MMU_ROOTS_ALL);
 	WARN_ON_ONCE(VALID_PAGE(vcpu->arch.root_mmu.root.hpa));
@@ -6790,8 +7038,10 @@ void kvm_configure_mmu(bool enable_tdp, int tdp_forced_root_level,
 	tdp_root_level = tdp_forced_root_level;
 	max_tdp_level = tdp_max_root_level;
 
+	WARN_ON(enable_pkvm && !tdp_enabled);
+
 #ifdef CONFIG_X86_64
-	tdp_mmu_enabled = tdp_mmu_allowed && tdp_enabled;
+	tdp_mmu_enabled = tdp_mmu_allowed && tdp_enabled && !enable_pkvm;
 #endif
 	/*
 	 * max_huge_page_level reflects KVM's MMU capabilities irrespective
@@ -6876,6 +7126,11 @@ static int __kvm_mmu_create(struct kvm_vcpu *vcpu, struct kvm_mmu *mmu, struct k
 int kvm_mmu_create(struct kvm_vcpu *vcpu)
 {
 	int ret;
+
+#ifdef CONFIG_PKVM_X86
+	if (enable_pkvm)
+		init_pkvm_mmu_memcache(&vcpu->arch.pkvm.guest_mmu_memcache);
+#endif
 
 	vcpu->arch.mmu_pte_list_desc_cache.kmem_cache = pte_list_desc_cache;
 	vcpu->arch.mmu_pte_list_desc_cache.gfp_zero = __GFP_ZERO;
@@ -7046,6 +7301,11 @@ int kvm_mmu_init_vm(struct kvm *kvm)
 {
 	int r, i;
 
+#ifdef CONFIG_PKVM_X86
+	if (enable_pkvm)
+		kvm->arch.pkvm.mappings = RB_ROOT_CACHED;
+#endif
+
 	kvm->arch.shadow_mmio_value = shadow_mmio_value;
 	INIT_LIST_HEAD(&kvm->arch.active_mmu_pages);
 	for (i = 0; i < KVM_NR_MMU_TYPES; ++i)
@@ -7054,7 +7314,7 @@ int kvm_mmu_init_vm(struct kvm *kvm)
 
 	if (tdp_mmu_enabled) {
 		kvm_mmu_init_tdp_mmu(kvm);
-	} else {
+	} else if (!enable_pkvm) {
 		r = kvm_mmu_alloc_page_hash(kvm);
 		if (r)
 			return r;
@@ -7127,6 +7387,8 @@ void kvm_zap_gfn_range(struct kvm *kvm, gfn_t gfn_start, gfn_t gfn_end)
 
 	if (WARN_ON_ONCE(gfn_end <= gfn_start))
 		return;
+
+	guard(srcu)(&kvm->srcu);
 
 	write_lock(&kvm->mmu_lock);
 
@@ -7558,6 +7820,15 @@ static void kvm_mmu_zap_all(struct kvm *kvm)
 	LIST_HEAD(invalid_list);
 	int ign;
 
+#ifdef CONFIG_PKVM_X86
+	if (enable_pkvm) {
+		write_lock(&kvm->mmu_lock);
+		__pkvm_unmap_gfn_range(kvm, 0, U64_MAX, true);
+		write_unlock(&kvm->mmu_lock);
+		return;
+	}
+#endif
+
 	write_lock(&kvm->mmu_lock);
 restart:
 	list_for_each_entry_safe(sp, node, &kvm->arch.active_mmu_pages, link) {
@@ -7627,7 +7898,8 @@ void kvm_arch_flush_shadow_memslot(struct kvm *kvm,
 		.attr_filter = KVM_FILTER_PRIVATE | KVM_FILTER_SHARED,
 	};
 	bool zap_all = kvm->arch.vm_type == KVM_X86_DEFAULT_VM &&
-		       kvm_check_has_quirk(kvm, KVM_X86_QUIRK_SLOT_ZAP_ALL);
+		       kvm_check_has_quirk(kvm, KVM_X86_QUIRK_SLOT_ZAP_ALL) &&
+		       !enable_pkvm;
 	bool flush;
 
 	write_lock(&kvm->mmu_lock);
@@ -7793,6 +8065,20 @@ void __init kvm_mmu_x86_module_init(void)
 	kvm_mmu_spte_module_init();
 }
 
+static void pkvm_mmu_vendor_module_init(void)
+{
+	/*
+	 * TODO: consider disabling using huge pages if nx_huge_pages is
+	 * enabled, instead of forcing disabling nx_huge_pages. Note that it
+	 * would also require disabling PTE coalescing for guest MMU in pKVM if
+	 * nx_huge_pages is enabled in the host.
+	 */
+	if (nx_huge_pages)
+		pr_warn("disabling iTLB multihit mitigation due to pKVM enabled\n");
+	__set_nx_huge_pages(false);
+	nx_hugepage_mitigation_hard_disabled = true;
+}
+
 /*
  * The bulk of the MMU initialization is deferred until the vendor module is
  * loaded as many of the masks/values may be modified by VMX or SVM, i.e. need
@@ -7801,6 +8087,11 @@ void __init kvm_mmu_x86_module_init(void)
 int kvm_mmu_vendor_module_init(void)
 {
 	int ret = -ENOMEM;
+
+	if (enable_pkvm) {
+		pkvm_mmu_vendor_module_init();
+		return 0;
+	}
 
 	/*
 	 * MMU roles use union aliasing which is, generally speaking, an
@@ -7834,6 +8125,12 @@ out:
 void kvm_mmu_destroy(struct kvm_vcpu *vcpu)
 {
 	kvm_mmu_unload(vcpu);
+
+#ifdef CONFIG_PKVM_X86
+	if (enable_pkvm)
+		kvm_free_pkvm_memcache(&vcpu->arch.pkvm.guest_mmu_memcache);
+#endif
+
 	if (tdp_mmu_enabled) {
 		read_lock(&vcpu->kvm->mmu_lock);
 		mmu_free_root_page(vcpu->kvm, &vcpu->arch.mmu->mirror_root_hpa,
@@ -7847,6 +8144,9 @@ void kvm_mmu_destroy(struct kvm_vcpu *vcpu)
 
 void kvm_mmu_vendor_module_exit(void)
 {
+	if (enable_pkvm)
+		return;
+
 	mmu_destroy_caches();
 }
 

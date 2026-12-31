@@ -3,6 +3,8 @@
 #define __PKVM_X86_MMU_H
 
 #include "init.h"
+#include "pgtable.h"
+#include "pkvm.h"
 
 int pkvm_hyp_mmu_init(void *pool_base, unsigned long pool_pages);
 int pkvm_hyp_mmu_switch_to_buddy(void *pool_base, unsigned long pool_pages);
@@ -19,5 +21,13 @@ int pkvm_host_mmu_init(void *pool_base, unsigned long pool_pages,
 		       host_mmu_init_fn_t fn);
 int pkvm_host_mmu_handle_fault(unsigned long gpa);
 int pkvm_host_mmu_finalize(host_mmu_finalize_fn_t fn);
+
+void pkvm_guest_mmu_setup(const struct pkvm_pgtable_ops *pgt_ops,
+			  struct pkvm_pgtable_cap pgt_cap);
+int pkvm_guest_mmu_max_level(void);
+int pkvm_guest_mmu_init(struct pkvm_vm *pkvm_vm, phys_addr_t pgd_pa);
+void pkvm_guest_mmu_destroy(struct pkvm_vm *pkvm_vm);
+int pkvm_guest_mmu_refill_memcache(struct pkvm_vcpu *pkvm_vcpu);
+void pkvm_guest_mmu_free_memcache(struct pkvm_vcpu *pkvm_vcpu);
 
 #endif /* __PKVM_X86_MMU_H */

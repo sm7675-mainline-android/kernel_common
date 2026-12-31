@@ -3063,8 +3063,9 @@ static int lookup_malformed_reply_size_test(const char *mount_dir)
 
 		TESTFUSELOOKUP(bad_name, 0);
 		bad_reply.oh.unique = ((struct fuse_in_header *)bytes_in)->unique;
-		TESTEQUAL(write(fuse_dev, &bad_reply, sizeof(bad_reply)),
-			  sizeof(bad_reply));
+		errno = 0;
+		TESTEQUAL(write(fuse_dev, &bad_reply, sizeof(bad_reply)), -1);
+		TESTEQUAL(errno, EINVAL);
 		exit(TEST_SUCCESS);
 	}
 	FUSE_END_DAEMON();

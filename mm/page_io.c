@@ -598,7 +598,7 @@ static void swap_bdev_submit_write(struct swap_io_ctx *ctx)
 	bio->bi_iter.bi_sector = swap_folio_sector(bio_first_folio_all(bio));
 	bio_associate_blkg_from_page(bio, bio_first_folio_all(bio));
 
-	if (ctx->sis->flags & SWP_SYNCHRONOUS_IO) {
+	if (ctx->sis->flags & __SWP_WRITE_SYNCHRONOUS_IO) {
 		submit_bio_wait(bio);
 		end_swap_bio_write(bio);
 	} else {

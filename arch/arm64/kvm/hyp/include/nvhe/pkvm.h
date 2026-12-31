@@ -84,6 +84,11 @@ struct pkvm_hyp_vm {
 	unsigned short refcount;
 	hyp_spinlock_t pgtable_lock;
 
+	/* pvIOMMUs attached. */
+	struct list_head pviommus;
+	struct hyp_pool iommu_pool;
+	struct list_head domains;
+
 	/*
 	 * The vCPU initialised RUNNABLE: claimed under vm_table_lock (write),
 	 * released only if its own init fails. Once it has entered the pVM
@@ -188,6 +193,7 @@ struct pkvm_hyp_vcpu *pkvm_mpidr_to_hyp_vcpu(struct pkvm_hyp_vm *vm, unsigned lo
 u64 pkvm_request_map(struct pkvm_hyp_vcpu *hyp_vcpu, u64 ipa, u64 nr_pages);
 u64 pkvm_request_split(struct pkvm_hyp_vcpu *hyp_vcpu, u64 gfn, u64 nr_pages);
 u64 pkvm_request_vcpu_memcache(struct pkvm_hyp_vcpu *hyp_vcpu, bool rewind);
+u64 pkvm_request_host_s2(struct pkvm_hyp_vcpu *hyp_vcpu, bool rewind);
 int pkvm_refill_memcache(struct pkvm_hyp_vcpu *hyp_vcpu);
 
 static inline bool pkvm_hyp_vm_has_pvmfw(struct pkvm_hyp_vm *vm)
@@ -227,6 +233,14 @@ int pkvm_init_hvc_pd(struct kvm_power_domain *pd,
 		     const struct kvm_power_domain_ops *ops);
 int pkvm_host_hvc_pd(u64 device_id, u64 on);
 
+bool pkvm_device_request_mmio(struct pkvm_hyp_vcpu *hyp_vcpu, u64 *exit_code);
+bool pkvm_device_request_dma(struct pkvm_hyp_vcpu *hyp_vcpu, u64 *exit_code);
+bool pkvm_device_request_power(struct pkvm_hyp_vcpu *hyp_vcpu, u64 *exit_code);
+void pkvm_device_request_power_pvm_entry(struct pkvm_hyp_vcpu *hyp_vcpu);
+void pkvm_devices_teardown(struct pkvm_hyp_vm *vm);
+int pkvm_devices_get_context(u64 iommu_id, u32 endpoint_id, struct pkvm_hyp_vm *vm);
+void pkvm_devices_put_context(u64 iommu_id, u32 endpoint_id);
+
 /*
  * Register a power domain. When the hypervisor catches power requests from the
  * host for this power domain, it calls the power ops with @pd as argument.
@@ -244,4 +258,9 @@ static inline int pkvm_init_power_domain(struct kvm_power_domain *pd,
 	}
 }
 
+int pkvm_init_devices(void);
+int pkvm_device_hyp_assign_mmio(u64 pfn, u64 nr_pages);
+int pkvm_device_reclaim_mmio(u64 pfn, u64 nr_pages);
+int pkvm_host_map_guest_mmio(struct pkvm_hyp_vcpu *hyp_vcpu, u64 pfn, u64 gfn);
+int pkvm_device_register_ops(u64 phys, struct pkvm_device_ops *ops, void *cookie);
 #endif /* __ARM64_KVM_NVHE_PKVM_H__ */
