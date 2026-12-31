@@ -1264,6 +1264,7 @@ config SND_SOC_DMIC
 
 config SND_SOC_HDMI_CODEC
 	tristate
+	default m if GKI_HACKS_TO_FIX && SND_SOC
 	select SND_PCM_ELD
 	select SND_PCM_IEC958
 	select HDMI
