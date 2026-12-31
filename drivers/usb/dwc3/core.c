@@ -2299,6 +2299,7 @@ int dwc3_core_probe(const struct dwc3_probe_data *data)
 	struct resource		*res = data->res;
 	int			ret;
 
+	dev_info(dev, "7.3dbg: core probe begin\n");
 	dwc->xhci_resources[0].start = res->start;
 	dwc->xhci_resources[0].end = dwc->xhci_resources[0].start +
 					DWC3_XHCI_REGS_END;
@@ -2420,6 +2421,8 @@ int dwc3_core_probe(const struct dwc3_probe_data *data)
 		dev_err_probe(dev, ret, "failed to initialize core\n");
 		goto err_free_event_buffers;
 	}
+	dev_info(dev, "7.3dbg: core initialized dr_mode=%d extcon=%d\n",
+		 dwc->dr_mode, !!dwc->edev);
 
 	dwc3_check_params(dwc);
 	dwc3_debugfs_init(dwc);
@@ -2429,6 +2432,10 @@ int dwc3_core_probe(const struct dwc3_probe_data *data)
 		if (ret)
 			goto err_exit_debugfs;
 	}
+	dev_info(dev,
+		 "7.3dbg: probe complete dr_mode=%d role_switch=%d gadget=%d skip_mode=%d\n",
+		 dwc->dr_mode, !!dwc->role_sw, !!dwc->gadget,
+		 data->skip_core_init_mode);
 
 	pm_runtime_put(dev);
 

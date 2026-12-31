@@ -4936,6 +4936,8 @@ int dwc3_gadget_init(struct dwc3 *dwc)
 		dev_err(dwc->dev, "failed to add gadget\n");
 		goto err5;
 	}
+	dev_info(dwc->dev, "7.3dbg: UDC registered name=%s max_speed=%d\n",
+		 dwc->gadget->name, dwc->maximum_speed);
 
 	if (DWC3_IP_IS(DWC32) && dwc->maximum_speed == USB_SPEED_SUPER_PLUS)
 		dwc3_gadget_set_ssp_rate(dwc->gadget, dwc->max_ssp_rate);
