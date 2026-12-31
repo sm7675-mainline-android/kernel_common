@@ -217,6 +217,8 @@ static int announce_servers(struct sockaddr_qrtr *sq)
 {
 	struct qrtr_server *srv;
 	struct qrtr_node *node;
+	unsigned int announced = 0;
+	bool rmtfs = false, memshare = false, ipa = false;
 	unsigned long index;
 	int ret;
 
@@ -231,10 +233,18 @@ static int announce_servers(struct sockaddr_qrtr *sq)
 			if (ret == -ENODEV)
 				continue;
 
-			pr_err("failed to announce new service\n");
+			pr_err_ratelimited("qrtr: HELLO node=%u service=%u instance=%u announced=%u rc=%d\n",
+					   sq->sq_node, srv->service, srv->instance,
+					   announced, ret);
 			return ret;
 		}
+		announced++;
+		rmtfs |= srv->service == 14;
+		memshare |= srv->service == 52;
+		ipa |= srv->service == 49;
 	}
+	pr_info_ratelimited("qrtr: HELLO node=%u announced=%u rmtfs=%d memshare=%d ipa=%d\n",
+			    sq->sq_node, announced, rmtfs, memshare, ipa);
 	return 0;
 }
 

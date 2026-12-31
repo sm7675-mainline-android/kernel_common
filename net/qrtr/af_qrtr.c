@@ -340,6 +340,41 @@ static void qrtr_tx_flow_failed(struct qrtr_node *node, int dest_node,
 	}
 }
 
+static int qrtr_queue_to_port(struct sk_buff *skb, u32 port)
+{
+	struct qrtr_sock *ipc = qrtr_port_lookup(port);
+	int ret;
+
+	if (!ipc)
+		return -ENODEV;
+
+	ret = sock_queue_rcv_skb(&ipc->sk, skb);
+	qrtr_port_put(ipc);
+	return ret;
+}
+
+static void qrtr_hello_sent(struct qrtr_node *node)
+{
+	struct sk_buff *pending;
+	unsigned long flags;
+	int ret;
+
+	lockdep_assert_held(&node->ep_lock);
+	spin_lock_irqsave(&node->rx_queue.lock, flags);
+	node->hello_sent = true;
+	pending = __skb_dequeue(&node->rx_queue);
+	spin_unlock_irqrestore(&node->rx_queue.lock, flags);
+
+	if (!pending)
+		return;
+
+	ret = qrtr_queue_to_port(pending, QRTR_PORT_CTRL);
+	if (ret)
+		kfree_skb(pending);
+	pr_info_ratelimited("qrtr: deferred HELLO node=%u delivered rc=%d\n",
+			    READ_ONCE(node->nid), ret);
+}
+
 /* Pass an outgoing packet socket buffer to the endpoint driver. */
 static int qrtr_node_enqueue(struct qrtr_node *node, struct sk_buff *skb,
 			     int type, struct sockaddr_qrtr *from,
@@ -389,7 +424,7 @@ static int qrtr_node_enqueue(struct qrtr_node *node, struct sk_buff *skb,
 		else
 			kfree_skb(skb);
 		if (!rc && type == QRTR_TYPE_HELLO)
-			node->hello_sent = true;
+			qrtr_hello_sent(node);
 		mutex_unlock(&node->ep_lock);
 	}
 	/* Need to ensure that a subsequent message carries the otherwise lost
@@ -454,7 +489,7 @@ int qrtr_endpoint_post(struct qrtr_endpoint *ep, const void *data, size_t len)
 	struct qrtr_node *node = ep->node;
 	const struct qrtr_hdr_v1 *v1;
 	const struct qrtr_hdr_v2 *v2;
-	struct qrtr_sock *ipc;
+	unsigned long flags;
 	struct sk_buff *skb;
 	struct qrtr_cb *cb;
 	size_t size;
@@ -541,20 +576,24 @@ int qrtr_endpoint_post(struct qrtr_endpoint *ep, const void *data, size_t len)
 		qrtr_node_assign(node, le32_to_cpu(pkt->server.node));
 	}
 
-	if (cb->type == QRTR_TYPE_RESUME_TX) {
-		qrtr_tx_resume(node, skb);
-	} else {
-		ipc = qrtr_port_lookup(cb->dst_port);
-		if (!ipc)
-			goto err;
-
-		if (sock_queue_rcv_skb(&ipc->sk, skb)) {
-			qrtr_port_put(ipc);
-			goto err;
+	if (cb->type == QRTR_TYPE_HELLO) {
+		spin_lock_irqsave(&node->rx_queue.lock, flags);
+		if (!node->hello_sent) {
+			if (skb_queue_empty(&node->rx_queue)) {
+				__skb_queue_tail(&node->rx_queue, skb);
+				skb = NULL;
+			}
+			spin_unlock_irqrestore(&node->rx_queue.lock, flags);
+			kfree_skb(skb);
+			return 0;
 		}
-
-		qrtr_port_put(ipc);
+		spin_unlock_irqrestore(&node->rx_queue.lock, flags);
 	}
+
+	if (cb->type == QRTR_TYPE_RESUME_TX)
+		qrtr_tx_resume(node, skb);
+	else if (qrtr_queue_to_port(skb, cb->dst_port))
+		goto err;
 
 	return 0;
 
@@ -599,6 +638,7 @@ static void qrtr_hello_work(struct work_struct *work)
 	struct qrtr_node *node;
 	struct qrtr_sock *ctrl;
 	struct sk_buff *skb;
+	int ret;
 
 	node = container_of(to_delayed_work(work), struct qrtr_node, say_hello);
 
@@ -618,8 +658,11 @@ static void qrtr_hello_work(struct work_struct *work)
 
 	pkt->cmd = cpu_to_le32(QRTR_TYPE_HELLO);
 	from.sq_node = qrtr_local_nid;
-	to.sq_node = node->nid;
-	qrtr_node_enqueue(node, skb, QRTR_TYPE_HELLO, &from, &to);
+	to.sq_node = READ_ONCE(node->nid);
+	ret = qrtr_node_enqueue(node, skb, QRTR_TYPE_HELLO, &from, &to);
+	if (ret)
+		pr_warn_ratelimited("qrtr: local HELLO failed node=%u rc=%d\n",
+				    to.sq_node, ret);
 	qrtr_port_put(ctrl);
 }
 
@@ -627,9 +670,12 @@ static void qrtr_hello_work(struct work_struct *work)
 void qrtr_endpoint_hello(struct qrtr_endpoint *ep)
 {
 	struct qrtr_node *node = ep->node;
+	unsigned long flags;
 
 	mutex_lock(&node->ep_lock);
+	spin_lock_irqsave(&node->rx_queue.lock, flags);
 	node->hello_sent = false;
+	spin_unlock_irqrestore(&node->rx_queue.lock, flags);
 	mutex_unlock(&node->ep_lock);
 
 	schedule_delayed_work(&node->say_hello, 0);
