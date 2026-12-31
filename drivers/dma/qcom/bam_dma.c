@@ -371,8 +371,8 @@ static const struct reg_offset_data bam_v2_0_reg_info[] = {
 #define BAM_DESC_FIFO_SIZE	SZ_32K
 #define MAX_DESCRIPTORS (BAM_DESC_FIFO_SIZE / sizeof(struct bam_desc_hw) - 1)
 #define BAM_FIFO_SIZE	(SZ_32K - 8)
-#define IS_BUSY(chan)	(CIRC_SPACE(bchan->tail, bchan->head,\
-			 MAX_DESCRIPTORS + 1) == 0)
+#define BAM_REMOTE_FIFO_SIZE	SZ_256
+#define BAM_REMOTE_ENTRIES	(BAM_REMOTE_FIFO_SIZE / sizeof(struct bam_desc_hw))
 
 struct bam_chan {
 	struct virt_dma_chan vc;
@@ -387,6 +387,7 @@ struct bam_chan {
 
 	/* fifo storage */
 	struct bam_desc_hw *fifo_virt;
+	struct bam_desc_hw __iomem *fifo_io;
 	dma_addr_t fifo_phys;
 
 	/* fifo markers */
@@ -409,6 +410,10 @@ static inline struct bam_chan *to_bam_chan(struct dma_chan *common)
 
 struct bam_device {
 	void __iomem *regs;
+	void __iomem *remote_mem;
+	phys_addr_t remote_phys;
+	unsigned long fifo_map;
+	unsigned int fifo_slots;
 	struct device *dev;
 	struct dma_device common;
 	struct bam_chan *channels;
@@ -530,7 +535,7 @@ static void bam_chan_init_hw(struct bam_chan *bchan,
 	 */
 	writel_relaxed(ALIGN(bchan->fifo_phys, sizeof(struct bam_desc_hw)),
 			bam_addr(bdev, bchan->id, BAM_P_DESC_FIFO_ADDR));
-	writel_relaxed(BAM_FIFO_SIZE,
+	writel_relaxed(bchan->fifo_io ? BAM_REMOTE_FIFO_SIZE : BAM_FIFO_SIZE,
 			bam_addr(bdev, bchan->id, BAM_P_FIFO_SIZES));
 
 	/* enable the per pipe interrupts, enable EOT, ERR, and INT irqs */
@@ -570,16 +575,29 @@ static int bam_alloc_chan(struct dma_chan *chan)
 	struct bam_chan *bchan = to_bam_chan(chan);
 	struct bam_device *bdev = bchan->bdev;
 
-	if (bchan->fifo_virt)
+	if (bchan->fifo_virt || bchan->fifo_io)
 		return 0;
 
-	/* allocate FIFO descriptor space, but only if necessary */
-	bchan->fifo_virt = dma_alloc_wc(bdev->dev, BAM_DESC_FIFO_SIZE,
-					&bchan->fifo_phys, GFP_KERNEL);
+	if (bdev->remote_mem) {
+		unsigned int slot, offset;
 
-	if (!bchan->fifo_virt) {
-		dev_err(bdev->dev, "Failed to allocate desc fifo\n");
-		return -ENOMEM;
+		for (slot = 0; slot < bdev->fifo_slots; slot++)
+			if (!test_and_set_bit(slot, &bdev->fifo_map))
+				break;
+		if (slot == bdev->fifo_slots)
+			return -ENOSPC;
+
+		offset = slot * BAM_REMOTE_FIFO_SIZE;
+		bchan->fifo_io = bdev->remote_mem + offset;
+		bchan->fifo_phys = bdev->remote_phys + offset;
+		memset_io(bchan->fifo_io, 0, BAM_REMOTE_FIFO_SIZE);
+		dev_info_ratelimited(bdev->dev, "BAM remote FIFO pipe=%u addr=%pad bytes=%u\n",
+				     bchan->id, &bchan->fifo_phys, BAM_REMOTE_FIFO_SIZE);
+	} else {
+		bchan->fifo_virt = dma_alloc_wc(bdev->dev, BAM_DESC_FIFO_SIZE,
+						&bchan->fifo_phys, GFP_KERNEL);
+		if (!bchan->fifo_virt)
+			return -ENOMEM;
 	}
 
 	if (bdev->active_channels++ == 0 && bdev->powered_remotely)
@@ -616,9 +634,16 @@ static void bam_free_chan(struct dma_chan *chan)
 	scoped_guard(spinlock_irqsave, &bchan->vc.lock)
 		bam_reset_channel(bchan);
 
-	dma_free_wc(bdev->dev, BAM_DESC_FIFO_SIZE, bchan->fifo_virt,
-		    bchan->fifo_phys);
-	bchan->fifo_virt = NULL;
+	if (bchan->fifo_io) {
+		unsigned int slot = (bchan->fifo_phys - bdev->remote_phys) / BAM_REMOTE_FIFO_SIZE;
+
+		bchan->fifo_io = NULL;
+		clear_bit(slot, &bdev->fifo_map);
+	} else {
+		dma_free_wc(bdev->dev, BAM_DESC_FIFO_SIZE, bchan->fifo_virt,
+			    bchan->fifo_phys);
+		bchan->fifo_virt = NULL;
+	}
 
 	/* mask irq for pipe/channel */
 	val = readl_relaxed(bam_addr(bdev, 0, BAM_IRQ_SRCS_MSK_EE));
@@ -869,11 +894,13 @@ static u32 process_channel_irqs(struct bam_device *bdev)
 				       P_SW_OFSTS_MASK;
 		offset /= sizeof(struct bam_desc_hw);
 
-		/* Number of bytes available to read */
-		avail = CIRC_CNT(offset, bchan->head, MAX_DESCRIPTORS + 1);
-
-		if (offset < bchan->head)
-			avail--;
+		if (bchan->fifo_io) {
+			avail = CIRC_CNT(offset, bchan->head, BAM_REMOTE_ENTRIES);
+		} else {
+			avail = CIRC_CNT(offset, bchan->head, MAX_DESCRIPTORS + 1);
+			if (offset < bchan->head)
+				avail--;
+		}
 
 		list_for_each_entry_safe(async_desc, tmp,
 					 &bchan->desc_list, desc_node) {
@@ -883,7 +910,7 @@ static u32 process_channel_irqs(struct bam_device *bdev)
 
 			/* manage FIFO */
 			bchan->head += async_desc->xfer_len;
-			bchan->head %= MAX_DESCRIPTORS;
+			bchan->head %= bchan->fifo_io ? BAM_REMOTE_ENTRIES : MAX_DESCRIPTORS;
 
 			async_desc->num_desc -= async_desc->xfer_len;
 			async_desc->curr_desc += async_desc->xfer_len;
@@ -1021,6 +1048,12 @@ static void bam_apply_new_config(struct bam_chan *bchan,
 	bchan->reconfigure = 0;
 }
 
+static unsigned int bam_fifo_space(struct bam_chan *bchan)
+{
+	return CIRC_SPACE(bchan->tail, bchan->head,
+			  bchan->fifo_io ? BAM_REMOTE_ENTRIES : MAX_DESCRIPTORS + 1);
+}
+
 /**
  * bam_start_dma - start next transaction
  * @bchan: bam dma channel
@@ -1046,7 +1079,7 @@ static void bam_start_dma(struct bam_chan *bchan)
 	if (ret < 0)
 		return;
 
-	while (vd && !IS_BUSY(bchan)) {
+	while (vd && bam_fifo_space(bchan)) {
 		list_del(&vd->node);
 
 		async_desc = container_of(vd, struct bam_async_desc, vd);
@@ -1060,8 +1093,7 @@ static void bam_start_dma(struct bam_chan *bchan)
 			bam_apply_new_config(bchan, async_desc->dir);
 
 		desc = async_desc->curr_desc;
-		avail = CIRC_SPACE(bchan->tail, bchan->head,
-				   MAX_DESCRIPTORS + 1);
+		avail = bam_fifo_space(bchan);
 
 		if (async_desc->num_desc > avail)
 			async_desc->xfer_len = avail;
@@ -1091,7 +1123,15 @@ static void bam_start_dma(struct bam_chan *bchan)
 			desc[async_desc->xfer_len - 1].flags |=
 				cpu_to_le16(DESC_FLAG_INT);
 
-		if (bchan->tail + async_desc->xfer_len > MAX_DESCRIPTORS) {
+		if (bchan->fifo_io) {
+			unsigned int first = min_t(unsigned int, async_desc->xfer_len,
+						   BAM_REMOTE_ENTRIES - bchan->tail);
+
+			memcpy_toio(&bchan->fifo_io[bchan->tail], desc, first * sizeof(*desc));
+			if (first < async_desc->xfer_len)
+				memcpy_toio(bchan->fifo_io, desc + first,
+					    (async_desc->xfer_len - first) * sizeof(*desc));
+		} else if (bchan->tail + async_desc->xfer_len > MAX_DESCRIPTORS) {
 			u32 partial = MAX_DESCRIPTORS - bchan->tail;
 
 			memcpy(&fifo[bchan->tail], desc,
@@ -1106,7 +1146,7 @@ static void bam_start_dma(struct bam_chan *bchan)
 		}
 
 		bchan->tail += async_desc->xfer_len;
-		bchan->tail %= MAX_DESCRIPTORS;
+		bchan->tail %= bchan->fifo_io ? BAM_REMOTE_ENTRIES : MAX_DESCRIPTORS;
 		list_add_tail(&async_desc->desc_node, &bchan->desc_list);
 	}
 
@@ -1137,7 +1177,7 @@ static void dma_tasklet(struct tasklet_struct *t)
 
 		guard(spinlock_irqsave)(&bchan->vc.lock);
 
-		if (!list_empty(&bchan->vc.desc_issued) && !IS_BUSY(bchan))
+		if (!list_empty(&bchan->vc.desc_issued) && bam_fifo_space(bchan))
 			bam_start_dma(bchan);
 	}
 
@@ -1156,7 +1196,7 @@ static void bam_issue_pending(struct dma_chan *chan)
 	guard(spinlock_irqsave)(&bchan->vc.lock);
 
 	/* if work pending and idle, start a transaction */
-	if (vchan_issue_pending(&bchan->vc) && !IS_BUSY(bchan))
+	if (vchan_issue_pending(&bchan->vc) && bam_fifo_space(bchan))
 		bam_start_dma(bchan);
 }
 
@@ -1243,10 +1283,16 @@ static const struct of_device_id bam_of_match[] = {
 
 MODULE_DEVICE_TABLE(of, bam_of_match);
 
+static void bam_dma_synchronize(struct dma_chan *chan)
+{
+	vchan_synchronize(to_virt_chan(chan));
+}
+
 static int bam_dma_probe(struct platform_device *pdev)
 {
 	struct bam_device *bdev;
 	const struct of_device_id *match;
+	struct resource *remote;
 	int ret, i;
 
 	bdev = devm_kzalloc(&pdev->dev, sizeof(*bdev), GFP_KERNEL);
@@ -1266,6 +1312,19 @@ static int bam_dma_probe(struct platform_device *pdev)
 	bdev->regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(bdev->regs))
 		return PTR_ERR(bdev->regs);
+
+	remote = platform_get_resource_byname(pdev, IORESOURCE_MEM, "bam_remote_mem");
+	if (remote) {
+		if (!IS_ALIGNED(remote->start, sizeof(struct bam_desc_hw)) ||
+		    remote->end > U32_MAX || resource_size(remote) < BAM_REMOTE_FIFO_SIZE)
+			return -EINVAL;
+		bdev->remote_mem = devm_ioremap_resource(&pdev->dev, remote);
+		if (IS_ERR(bdev->remote_mem))
+			return PTR_ERR(bdev->remote_mem);
+		bdev->remote_phys = remote->start;
+		bdev->fifo_slots = min_t(resource_size_t, BITS_PER_LONG,
+					 resource_size(remote) / BAM_REMOTE_FIFO_SIZE);
+	}
 
 	bdev->irq = platform_get_irq(pdev, 0);
 	if (bdev->irq < 0)
@@ -1359,6 +1418,7 @@ static int bam_dma_probe(struct platform_device *pdev)
 	bdev->common.device_pause = bam_pause;
 	bdev->common.device_resume = bam_resume;
 	bdev->common.device_terminate_all = bam_dma_terminate_all;
+	bdev->common.device_synchronize = bam_dma_synchronize;
 	bdev->common.device_issue_pending = bam_issue_pending;
 	bdev->common.device_tx_status = bam_tx_status;
 	bdev->common.dev = bdev->dev;
