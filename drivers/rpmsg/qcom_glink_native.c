@@ -101,6 +101,7 @@ struct glink_core_rx_intent {
  * @tx_avail_notify: Waitqueue for pending tx tasks
  * @sent_read_notify: flag to check cmd sent or not
  * @abort_tx:	flag indicating that all tx attempts should fail
+ * @in_reset:	edge is being torn down for remoteproc recovery
  */
 struct qcom_glink {
 	struct device *dev;
@@ -126,6 +127,7 @@ struct qcom_glink {
 	bool sent_read_notify;
 
 	bool abort_tx;
+	atomic_t in_reset;
 };
 
 enum {
@@ -353,7 +355,7 @@ static int qcom_glink_tx(struct qcom_glink *glink,
 
 	spin_lock_irqsave(&glink->tx_lock, flags);
 
-	if (glink->abort_tx) {
+	if (glink->abort_tx || atomic_read(&glink->in_reset)) {
 		ret = -EIO;
 		goto out;
 	}
@@ -364,7 +366,7 @@ static int qcom_glink_tx(struct qcom_glink *glink,
 			goto out;
 		}
 
-		if (glink->abort_tx) {
+		if (glink->abort_tx || atomic_read(&glink->in_reset)) {
 			ret = -EIO;
 			goto out;
 		}
@@ -378,9 +380,15 @@ static int qcom_glink_tx(struct qcom_glink *glink,
 		spin_unlock_irqrestore(&glink->tx_lock, flags);
 
 		wait_event_timeout(glink->tx_avail_notify,
-				   qcom_glink_tx_avail(glink) >= tlen, 10 * HZ);
+				   qcom_glink_tx_avail(glink) >= tlen ||
+				   atomic_read(&glink->in_reset), 10 * HZ);
 
 		spin_lock_irqsave(&glink->tx_lock, flags);
+
+		if (atomic_read(&glink->in_reset)) {
+			ret = -EIO;
+			goto out;
+		}
 
 		if (qcom_glink_tx_avail(glink) >= tlen)
 			glink->sent_read_notify = false;
@@ -432,6 +440,8 @@ static void qcom_glink_send_open_ack(struct qcom_glink *glink,
 
 	trace_qcom_glink_cmd_open_ack_tx(glink->label, channel->name,
 					 channel->lcid, channel->rcid);
+	dev_info(glink->dev, "GLINK open_ack edge=%s name=%s lcid=%u rcid=%u\n",
+		 glink->label, channel->name, channel->lcid, channel->rcid);
 
 	qcom_glink_tx(glink, &msg, sizeof(msg), NULL, 0, true);
 }
@@ -493,8 +503,10 @@ static int qcom_glink_send_open_req(struct qcom_glink *glink,
 			       RPM_GLINK_CID_MIN, RPM_GLINK_CID_MAX,
 			       GFP_ATOMIC);
 	spin_unlock_irqrestore(&glink->idr_lock, flags);
-	if (ret < 0)
+	if (ret < 0) {
+		kref_put(&channel->refcount, qcom_glink_channel_release);
 		return ret;
+	}
 
 	channel->lcid = ret;
 
@@ -505,6 +517,8 @@ static int qcom_glink_send_open_req(struct qcom_glink *glink,
 
 	trace_qcom_glink_cmd_open_tx(glink->label, channel->name,
 				     channel->lcid, channel->rcid);
+	dev_info(glink->dev, "GLINK open_req edge=%s name=%s lcid=%u rcid=%u\n",
+		 glink->label, channel->name, channel->lcid, channel->rcid);
 
 	ret = qcom_glink_tx(glink, req, req_len, NULL, 0, true);
 	if (ret)
@@ -633,6 +647,8 @@ static void qcom_glink_receive_version(struct qcom_glink *glink,
 				       u32 features)
 {
 	trace_qcom_glink_cmd_version_rx(glink->label, version, features);
+	dev_info(glink->dev, "GLINK version_rx edge=%s version=%u features=0x%x\n",
+		 glink->label, version, features);
 
 	switch (version) {
 	case 0:
@@ -662,6 +678,9 @@ static void qcom_glink_receive_version_ack(struct qcom_glink *glink,
 					   u32 features)
 {
 	trace_qcom_glink_cmd_version_ack_rx(glink->label, version, features);
+	dev_info(glink->dev,
+		 "GLINK version_ack_rx edge=%s version=%u features=0x%x negotiated=0x%lx\n",
+		 glink->label, version, features, glink->features);
 
 	switch (version) {
 	case 0:
@@ -1273,6 +1292,7 @@ err_timeout:
 	/* qcom_glink_send_open_req() did register the channel in lcids*/
 	spin_lock_irqsave(&glink->idr_lock, flags);
 	idr_remove(&glink->lcids, channel->lcid);
+	channel->lcid = 0;
 	spin_unlock_irqrestore(&glink->idr_lock, flags);
 
 release_channel:
@@ -1323,7 +1343,7 @@ static struct rpmsg_endpoint *qcom_glink_create_ept(struct rpmsg_device *rpdev,
 									chinfo)
 {
 	struct glink_channel *parent = to_glink_channel(rpdev->ept);
-	struct glink_channel *channel;
+	struct glink_channel *channel = NULL;
 	struct qcom_glink *glink = parent->glink;
 	struct rpmsg_endpoint *ept;
 	const char *name = chinfo.name;
@@ -1454,12 +1474,12 @@ static int qcom_glink_request_intent(struct qcom_glink *glink,
 				 READ_ONCE(channel->intent_req_result) == 0 ||
 				 (READ_ONCE(channel->intent_req_result) > 0 &&
 				  READ_ONCE(channel->intent_received)) ||
-				 glink->abort_tx,
+				 glink->abort_tx || atomic_read(&glink->in_reset),
 				 10 * HZ);
 	if (!ret) {
 		dev_err(glink->dev, "intent request timed out\n");
 		ret = -ETIMEDOUT;
-	} else if (glink->abort_tx) {
+	} else if (glink->abort_tx || atomic_read(&glink->in_reset)) {
 		ret = -ECANCELED;
 	} else {
 		ret = READ_ONCE(channel->intent_req_result) ? 0 : -EAGAIN;
@@ -1629,7 +1649,7 @@ static void qcom_glink_rpdev_release(struct device *dev)
 static int qcom_glink_rx_open(struct qcom_glink *glink, unsigned int rcid,
 			      char *name)
 {
-	struct glink_channel *channel;
+	struct glink_channel *channel = NULL;
 	struct rpmsg_device *rpdev;
 	bool create_device = false;
 	struct device_node *node;
@@ -1910,6 +1930,7 @@ struct qcom_glink *qcom_glink_native_probe(struct device *dev,
 	INIT_LIST_HEAD(&glink->rx_queue);
 	INIT_WORK(&glink->rx_work, qcom_glink_work);
 	init_waitqueue_head(&glink->tx_avail_notify);
+	atomic_set(&glink->in_reset, 0);
 
 	spin_lock_init(&glink->idr_lock);
 	idr_init(&glink->lcids);
@@ -1937,6 +1958,31 @@ struct qcom_glink *qcom_glink_native_probe(struct device *dev,
 }
 EXPORT_SYMBOL_GPL(qcom_glink_native_probe);
 
+void qcom_glink_early_ssr_notify(void *data)
+{
+	struct qcom_glink *glink = data;
+	struct glink_channel *channel;
+	unsigned long flags;
+	int cid;
+
+	if (!glink || atomic_xchg(&glink->in_reset, 1))
+		return;
+
+	dev_warn(glink->dev, "GLINK early SSR edge=%s: aborting channels and TX\n",
+		 glink->label);
+
+	spin_lock_irqsave(&glink->tx_lock, flags);
+	glink->abort_tx = true;
+	wake_up_all(&glink->tx_avail_notify);
+	spin_unlock_irqrestore(&glink->tx_lock, flags);
+
+	spin_lock_irqsave(&glink->idr_lock, flags);
+	idr_for_each_entry(&glink->lcids, channel, cid)
+		qcom_glink_intent_req_abort(channel);
+	spin_unlock_irqrestore(&glink->idr_lock, flags);
+}
+EXPORT_SYMBOL_GPL(qcom_glink_early_ssr_notify);
+
 static int qcom_glink_remove_device(struct device *dev, void *data)
 {
 	device_unregister(dev);
@@ -1951,6 +1997,7 @@ void qcom_glink_native_remove(struct qcom_glink *glink)
 	int cid;
 	int ret;
 
+	qcom_glink_early_ssr_notify(glink);
 	qcom_glink_cancel_rx_work(glink);
 
 	/* Fail all attempts at sending messages */
@@ -1979,6 +2026,7 @@ void qcom_glink_native_remove(struct qcom_glink *glink)
 
 	idr_destroy(&glink->lcids);
 	idr_destroy(&glink->rcids);
+
 }
 EXPORT_SYMBOL_GPL(qcom_glink_native_remove);
 

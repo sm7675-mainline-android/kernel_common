@@ -45,6 +45,7 @@ struct qcom_glink_smem {
 	struct mbox_chan *mbox_chan;
 
 	u32 remote_pid;
+	__le32 *descs;
 };
 
 struct glink_smem_pipe {
@@ -232,9 +233,10 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 	struct qcom_glink_smem *smem;
 	struct qcom_glink *glink;
 	struct device *dev;
-	u32 remote_pid;
+	u32 remote_pid = U32_MAX;
 	__le32 *descs;
 	size_t size;
+	const char *stage = "register device";
 	int ret;
 
 	smem = kzalloc_obj(*smem);
@@ -249,11 +251,13 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 	dev_set_name(dev, "%s:%pOFn", dev_name(parent->parent), node);
 	ret = device_register(dev);
 	if (ret) {
-		pr_err("failed to register glink edge\n");
+		dev_err(parent, "failed to register GLINK edge %pOF: %d\n",
+			node, ret);
 		put_device(dev);
 		return ERR_PTR(ret);
 	}
 
+	stage = "read remote pid";
 	ret = of_property_read_u32(dev->of_node, "qcom,remote-pid",
 				   &remote_pid);
 	if (ret) {
@@ -263,6 +267,7 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 
 	smem->remote_pid = remote_pid;
 
+	stage = "allocate pipes";
 	rx_pipe = devm_kzalloc(dev, sizeof(*rx_pipe), GFP_KERNEL);
 	tx_pipe = devm_kzalloc(dev, sizeof(*tx_pipe), GFP_KERNEL);
 	if (!rx_pipe || !tx_pipe) {
@@ -270,6 +275,7 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 		goto err_put_dev;
 	}
 
+	stage = "allocate SMEM descriptors";
 	ret = qcom_smem_alloc(remote_pid,
 			      SMEM_GLINK_NATIVE_XPRT_DESCRIPTOR, 32);
 	if (ret && ret != -EEXIST) {
@@ -277,6 +283,7 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 		goto err_put_dev;
 	}
 
+	stage = "get SMEM descriptors";
 	descs = qcom_smem_get(remote_pid,
 			      SMEM_GLINK_NATIVE_XPRT_DESCRIPTOR, &size);
 	if (IS_ERR(descs)) {
@@ -295,7 +302,9 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 	tx_pipe->head = &descs[1];
 	rx_pipe->tail = &descs[2];
 	rx_pipe->head = &descs[3];
+	smem->descs = descs;
 
+	stage = "allocate TX fifo";
 	ret = qcom_smem_alloc(remote_pid, SMEM_GLINK_NATIVE_XPRT_FIFO_0,
 			      SZ_16K);
 	if (ret && ret != -EEXIST) {
@@ -303,6 +312,7 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 		goto err_put_dev;
 	}
 
+	stage = "get TX fifo";
 	tx_pipe->fifo = qcom_smem_get(remote_pid, SMEM_GLINK_NATIVE_XPRT_FIFO_0,
 				      &tx_pipe->native.length);
 	if (IS_ERR(tx_pipe->fifo)) {
@@ -311,7 +321,16 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 		goto err_put_dev;
 	}
 
+	stage = "resolve IRQ";
 	smem->irq = of_irq_get(smem->dev.of_node, 0);
+	if (smem->irq < 0) {
+		ret = smem->irq;
+		dev_err_probe(&smem->dev, ret,
+			      "failed to resolve GLINK IRQ for %pOF\n", node);
+		goto err_put_dev;
+	}
+
+	stage = "request IRQ";
 	ret = devm_request_irq(&smem->dev, smem->irq, qcom_glink_smem_intr,
 			       IRQF_NO_SUSPEND | IRQF_NO_AUTOEN,
 			       "glink-smem", smem);
@@ -320,6 +339,7 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 		goto err_put_dev;
 	}
 
+	stage = "request mailbox";
 	smem->mbox_client.dev = &smem->dev;
 	smem->mbox_client.knows_txdone = true;
 	smem->mbox_chan = mbox_request_channel(&smem->mbox_client, 0);
@@ -329,6 +349,7 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 		goto err_put_dev;
 	}
 
+	stage = "probe native GLINK";
 	rx_pipe->smem = smem;
 	rx_pipe->native.avail = glink_smem_rx_avail;
 	rx_pipe->native.peek = glink_smem_rx_peek;
@@ -338,7 +359,6 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 	tx_pipe->native.avail = glink_smem_tx_avail;
 	tx_pipe->native.write = glink_smem_tx_write;
 	tx_pipe->native.kick = glink_smem_tx_kick;
-
 	*rx_pipe->tail = 0;
 	*tx_pipe->head = 0;
 
@@ -348,6 +368,9 @@ struct qcom_glink_smem *qcom_glink_smem_register(struct device *parent,
 					false);
 	if (IS_ERR(glink)) {
 		ret = PTR_ERR(glink);
+		dev_err(&smem->dev,
+			"GLINK native probe failed remote_pid=%u irq=%d: %d\n",
+			smem->remote_pid, smem->irq, ret);
 		goto err_free_mbox;
 	}
 
@@ -361,21 +384,41 @@ err_free_mbox:
 	mbox_free_channel(smem->mbox_chan);
 
 err_put_dev:
+	dev_err(parent,
+		"GLINK SMEM setup failed: edge=%pOF stage=%s remote_pid=%u irq=%d ret=%d\n",
+		node, stage, remote_pid, smem->irq, ret);
 	device_unregister(dev);
 
 	return ERR_PTR(ret);
 }
 EXPORT_SYMBOL_GPL(qcom_glink_smem_register);
 
+void qcom_glink_smem_early_ssr_notify(void *data)
+{
+	struct qcom_glink_smem *smem = data;
+
+	if (smem && smem->glink)
+		qcom_glink_early_ssr_notify(smem->glink);
+}
+EXPORT_SYMBOL_GPL(qcom_glink_smem_early_ssr_notify);
+
 void qcom_glink_smem_unregister(struct qcom_glink_smem *smem)
 {
-	struct qcom_glink *glink = smem->glink;
+	struct qcom_glink *glink;
 
-	disable_irq(smem->irq);
+	if (!smem || IS_ERR(smem))
+		return;
 
-	qcom_glink_native_remove(glink);
+	glink = smem->glink;
 
-	mbox_free_channel(smem->mbox_chan);
+	if (smem->irq >= 0)
+		disable_irq(smem->irq);
+
+	if (glink && !IS_ERR(glink))
+		qcom_glink_native_remove(glink);
+
+	if (smem->mbox_chan && !IS_ERR(smem->mbox_chan))
+		mbox_free_channel(smem->mbox_chan);
 	device_unregister(&smem->dev);
 }
 EXPORT_SYMBOL_GPL(qcom_glink_smem_unregister);
