@@ -1856,8 +1856,12 @@ static int fw_devlink_dev_sync_state(struct device *dev, void *data)
 		return 0;
 
 	if (fw_devlink_sync_state == FW_DEVLINK_SYNC_STATE_STRICT) {
-		dev_info(sup, "sync_state() pending due to %s\n",
-			 dev_name(link->consumer));
+		dev_info_ratelimited(sup,
+				      "7.3dbg sync_state pending consumer=%s cdrv=%s "
+				      "sdrv=%s link_status=%u can_match=%d\n",
+				      dev_name(link->consumer), dev_driver_string(link->consumer),
+				      dev_driver_string(sup), link->status,
+				      dev_can_match(sup));
 		return 0;
 	}
 

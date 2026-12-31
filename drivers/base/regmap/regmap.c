@@ -799,6 +799,8 @@ struct regmap *__regmap_init(struct device *dev,
 	map->dev = dev;
 	map->bus = bus;
 	map->bus_context = bus_context;
+	if (bus && bus->debugfs_unsafe)
+		regmap_debugfs_disable(map);
 	map->max_register = config->max_register;
 	map->max_register_is_set = map->max_register ?: config->max_register_is_0;
 	map->wr_table = config->wr_table;

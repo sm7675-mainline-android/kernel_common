@@ -2,12 +2,15 @@ config GKI_HIDDEN_DRM_CONFIGS
 	bool "Hidden DRM configs needed for GKI"
 	select AUXILIARY_BUS if (X86)
 	select DRM_KMS_HELPER if (HAS_IOMEM && DRM)
+	select DRM_CLIENT if DRM
 	select DRM_GEM_SHMEM_HELPER if (DRM)
 	select DRM_MIPI_DSI
 	select DRM_PRIVACY_SCREEN if (X86)
 	select DRM_TTM if (HAS_IOMEM && DRM)
 	select DRM_BRIDGE_CONNECTOR
 	select DRM_DISPLAY_DP_HELPER
+	select DRM_DISPLAY_HELPER
+	select DRM_DISPLAY_DP_AUX_BUS
 	select DRM_DISPLAY_HDCP_HELPER
 	select DRM_DISPLAY_HDMI_HELPER
 	select GPU_BUDDY if (DRM && X86)
@@ -96,7 +99,6 @@ config GKI_HIDDEN_GPIO_CONFIGS
 	select GPIO_PL061 if (HAS_IOMEM && ARM_AMBA && GPIOLIB)
 	select GPIO_SWNODE_UNDEFINED if (X86)
 	select GPIOLIB_IRQCHIP if (GPIOLIB && X86)
-	select HAVE_SHARED_GPIOS if (ARM64)
 	help
 	  Dummy config option used to enable hidden GPIO configs.
 	  These are normally selected implicitly when a module

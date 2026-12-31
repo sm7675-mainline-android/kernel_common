@@ -610,6 +610,8 @@ typedef void (*regmap_hw_free_context)(void *context);
  *     DEFAULT, BIG is assumed.
  * @max_raw_read: Max raw read size that can be used on the bus.
  * @max_raw_write: Max raw write size that can be used on the bus.
+ * @debugfs_unsafe: The bus may fault when debugfs reads registers without
+ *                  the owning driver's power and clock context.
  */
 struct regmap_bus {
 	bool fast_io;
@@ -630,6 +632,7 @@ struct regmap_bus {
 	enum regmap_endian val_format_endian_default;
 	size_t max_raw_read;
 	size_t max_raw_write;
+	bool debugfs_unsafe;
 };
 
 /*

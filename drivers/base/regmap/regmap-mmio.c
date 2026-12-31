@@ -402,6 +402,7 @@ static const struct regmap_bus regmap_mmio = {
 	.reg_noinc_read = regmap_mmio_noinc_read,
 	.free_context = regmap_mmio_free_context,
 	.val_format_endian_default = REGMAP_ENDIAN_LITTLE,
+	.debugfs_unsafe = true,
 };
 
 static struct regmap_mmio_context *regmap_mmio_gen_context(struct device *dev,

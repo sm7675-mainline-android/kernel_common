@@ -9517,6 +9517,7 @@ unsigned long cpu_util_cfs(int cpu)
 {
 	return cpu_util(cpu, NULL, -1, 0);
 }
+EXPORT_SYMBOL_GPL(cpu_util_cfs);
 
 unsigned long cpu_util_cfs_boost(int cpu)
 {
@@ -10417,6 +10418,12 @@ again:
 		goto again;
 
 	p = task_of(se);
+	{
+		bool repick = false;
+
+		trace_android_rvh_replace_next_task_fair(rq, &p, &se, &repick,
+				true, rq->donor);
+	}
 	return p;
 
 idle:

@@ -752,6 +752,8 @@ static ssize_t devkmsg_write(struct kiocb *iocb, struct iov_iter *from)
 	struct devkmsg_user *user = file->private_data;
 	size_t len = iov_iter_count(from);
 	ssize_t ret = len;
+	bool ratelimited = !(devkmsg_log & DEVKMSG_LOG_MASK_ON);
+	bool from_init = is_global_init(current);
 
 	if (len > PRINTKRB_RECORD_MAX)
 		return -EINVAL;
@@ -761,7 +763,7 @@ static ssize_t devkmsg_write(struct kiocb *iocb, struct iov_iter *from)
 		return len;
 
 	/* Ratelimit when not explicitly enabled. */
-	if (!(devkmsg_log & DEVKMSG_LOG_MASK_ON)) {
+	if (ratelimited && !from_init) {
 		if (!___ratelimit(&user->rs, current->comm))
 			return ret;
 	}
@@ -800,7 +802,11 @@ static ssize_t devkmsg_write(struct kiocb *iocb, struct iov_iter *from)
 		}
 	}
 
-	devkmsg_emit(facility, level, "%s", line);
+	if (!ratelimited || !from_init ||
+	    strstarts(line, "init: Received sys.powerctl='") ||
+	    strstarts(line, "init: Reboot start, reason:") ||
+	    ___ratelimit(&user->rs, current->comm))
+		devkmsg_emit(facility, level, "%s", line);
 	kfree(buf);
 	return ret;
 }

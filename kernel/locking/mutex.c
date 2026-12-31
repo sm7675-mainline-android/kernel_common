@@ -233,7 +233,8 @@ __mutex_add_waiter(struct mutex *lock, struct mutex_waiter *waiter,
 	if (first) {
 		bool already_on_list = false;
 
-		trace_android_vh_alter_mutex_list_add(lock, waiter, &already_on_list);
+		trace_android_vh_alter_mutex_list_add(lock, waiter, &first->list,
+			&already_on_list);
 		if (!already_on_list)
 			list_add_tail(&waiter->list, &first->list);
 		return;

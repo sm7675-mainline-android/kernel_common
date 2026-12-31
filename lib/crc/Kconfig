@@ -34,6 +34,7 @@ config CRC_CCITT
 
 config CRC_ITU_T
 	tristate
+	default m if GKI_HACKS_TO_FIX
 	help
 	  The CRC-ITU-T library functions.  Select this if your module uses
 	  any of the functions from <linux/crc-itu-t.h>.

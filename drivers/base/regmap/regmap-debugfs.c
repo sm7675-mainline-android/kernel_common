@@ -224,6 +224,9 @@ static ssize_t regmap_read_debugfs(struct regmap *map, unsigned int from,
 	char *buf;
 	unsigned int val, start_reg;
 
+	if (map->debugfs_disable)
+		return -EPERM;
+
 	if (*ppos < 0 || !count)
 		return -EINVAL;
 
