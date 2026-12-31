@@ -652,20 +652,32 @@ int ufshcd_pltfrm_init(struct platform_device *pdev,
 	void __iomem *mmio_base;
 	int irq, err;
 	struct device *dev = &pdev->dev;
+	ktime_t start = ktime_get();
+
+	dev_info(dev, "7.3dbg:ufs: platform probe begin\n");
 
 	mmio_base = devm_platform_ioremap_resource(pdev, 0);
-	if (IS_ERR(mmio_base))
+	if (IS_ERR(mmio_base)) {
+		dev_info(dev, "7.3dbg:ufs: mmio map failed ret=%ld\n",
+			 PTR_ERR(mmio_base));
 		return PTR_ERR(mmio_base);
+	}
+	dev_info(dev, "7.3dbg:ufs: mmio mapped\n");
 
 	irq = platform_get_irq(pdev, 0);
-	if (irq < 0)
+	if (irq < 0) {
+		dev_info(dev, "7.3dbg:ufs: irq lookup failed ret=%d\n", irq);
 		return irq;
+	}
+	dev_info(dev, "7.3dbg:ufs: irq=%d\n", irq);
 
 	err = ufshcd_alloc_host(dev, &hba);
 	if (err) {
 		dev_err(dev, "Allocation failed\n");
+		dev_info(dev, "7.3dbg:ufs: alloc host failed ret=%d\n", err);
 		return err;
 	}
+	dev_info(dev, "7.3dbg:ufs: host allocated\n");
 
 	hba->vops = vops;
 
@@ -673,34 +685,48 @@ int ufshcd_pltfrm_init(struct platform_device *pdev,
 	if (err) {
 		dev_err(dev, "%s: clock parse failed %d\n",
 				__func__, err);
+		dev_info(dev, "7.3dbg:ufs: clock parse failed ret=%d\n", err);
 		return err;
 	}
+	dev_info(dev, "7.3dbg:ufs: clocks parsed\n");
 	err = ufshcd_parse_regulator_info(hba);
 	if (err) {
 		dev_err(dev, "%s: regulator init failed %d\n",
 				__func__, err);
+		dev_info(dev, "7.3dbg:ufs: regulators parsed failed ret=%d\n", err);
 		return err;
 	}
+	dev_info(dev, "7.3dbg:ufs: regulators parsed\n");
 
 	ufshcd_init_lanes_per_dir(hba);
+	dev_info(dev, "7.3dbg:ufs: lanes initialized\n");
 
 	ufshcd_parse_static_tx_eq_settings(hba);
+	dev_info(dev, "7.3dbg:ufs: tx eq parsed\n");
 
 	err = ufshcd_parse_operating_points(hba);
 	if (err) {
 		dev_err(dev, "%s: OPP parse failed %d\n", __func__, err);
+		dev_info(dev, "7.3dbg:ufs: OPP parse failed ret=%d\n", err);
 		return err;
 	}
+	dev_info(dev, "7.3dbg:ufs: OPP parsed\n");
 
 	err = ufshcd_init(hba, mmio_base, irq);
 	if (err) {
 		dev_err_probe(dev, err, "Initialization failed with error %d\n",
 			      err);
+		dev_info(dev, "7.3dbg:ufs: core init failed ret=%d elapsed_us=%lld\n",
+			 err, ktime_to_us(ktime_sub(ktime_get(), start)));
 		return err;
 	}
+	dev_info(dev, "7.3dbg:ufs: core init complete elapsed_us=%lld\n",
+		 ktime_to_us(ktime_sub(ktime_get(), start)));
 
 	pm_runtime_set_active(dev);
 	pm_runtime_enable(dev);
+	dev_info(dev, "7.3dbg:ufs: platform probe complete elapsed_us=%lld\n",
+		 ktime_to_us(ktime_sub(ktime_get(), start)));
 
 	return 0;
 }

@@ -2646,15 +2646,28 @@ ufshcd_wait_for_uic_cmd(struct ufs_hba *hba, struct uic_command *uic_cmd)
 	unsigned long flags;
 
 	lockdep_assert_held(&hba->uic_cmd_mutex);
+	dev_info(hba->dev,
+		 "7.3dbg:ufs:uic wait begin cmd=0x%x arg1=0x%x arg2=0x%x arg3=0x%x\n",
+		 uic_cmd->command, uic_cmd->argument1, uic_cmd->argument2,
+		 uic_cmd->argument3);
 
 	if (wait_for_completion_timeout(&uic_cmd->done,
 					msecs_to_jiffies(uic_cmd_timeout))) {
 		ret = uic_cmd->argument2 & MASK_UIC_COMMAND_RESULT;
+		dev_info(hba->dev,
+			 "7.3dbg:ufs:uic wait complete cmd=0x%x result=0x%x active=%d\n",
+			 uic_cmd->command, ret, uic_cmd->cmd_active);
 	} else {
 		ret = -ETIMEDOUT;
 		dev_err(hba->dev,
 			"uic cmd 0x%x with arg3 0x%x completion timeout\n",
 			uic_cmd->command, uic_cmd->argument3);
+		dev_err(hba->dev,
+			"7.3dbg:ufs:uic wait timeout cmd=0x%x arg1=0x%x arg2=0x%x active=%d status=0x%x enable=0x%x\n",
+			uic_cmd->command, uic_cmd->argument1, uic_cmd->argument2,
+			uic_cmd->cmd_active,
+			ufshcd_readl(hba, REG_INTERRUPT_STATUS),
+			ufshcd_readl(hba, REG_INTERRUPT_ENABLE));
 
 		if (!uic_cmd->cmd_active) {
 			dev_err(hba->dev, "%s: UIC cmd has been completed, return the result\n",
@@ -2686,12 +2699,16 @@ __ufshcd_send_uic_cmd(struct ufs_hba *hba, struct uic_command *uic_cmd)
 	if (!ufshcd_ready_for_uic_cmd(hba)) {
 		dev_err(hba->dev,
 			"Controller not ready to accept UIC commands\n");
+		dev_err(hba->dev,
+			"7.3dbg:ufs:uic dispatch rejected cmd=0x%x controller_status=0x%x\n",
+			uic_cmd->command, ufshcd_readl(hba, REG_CONTROLLER_STATUS));
 		return -EIO;
 	}
 
 	init_completion(&uic_cmd->done);
 
 	uic_cmd->cmd_active = true;
+	dev_info(hba->dev, "7.3dbg:ufs:uic dispatch cmd=0x%x\n", uic_cmd->command);
 	ufshcd_dispatch_uic_cmd(hba, uic_cmd);
 
 	return 0;
@@ -2712,6 +2729,7 @@ int ufshcd_send_uic_cmd(struct ufs_hba *hba, struct uic_command *uic_cmd)
 	if (hba->quirks & UFSHCD_QUIRK_BROKEN_UIC_CMD)
 		return 0;
 
+	dev_info(hba->dev, "7.3dbg:ufs:uic send begin cmd=0x%x\n", uic_cmd->command);
 	ufshcd_hold(hba);
 	mutex_lock(&hba->uic_cmd_mutex);
 	ufshcd_add_delay_before_dme_cmd(hba);
@@ -2727,6 +2745,8 @@ int ufshcd_send_uic_cmd(struct ufs_hba *hba, struct uic_command *uic_cmd)
 	mutex_unlock(&hba->uic_cmd_mutex);
 
 	ufshcd_release(hba);
+	dev_info(hba->dev, "7.3dbg:ufs:uic send end cmd=0x%x ret=%d\n",
+		 uic_cmd->command, ret);
 	return ret;
 }
 
@@ -4280,7 +4300,9 @@ static int ufshcd_dme_link_startup(struct ufs_hba *hba)
 	};
 	int ret;
 
+	dev_info(hba->dev, "7.3dbg:ufs: dme link startup begin\n");
 	ret = ufshcd_send_uic_cmd(hba, &uic_cmd);
+	dev_info(hba->dev, "7.3dbg:ufs: dme link startup end ret=%d\n", ret);
 	if (ret)
 		dev_dbg(hba->dev,
 			"dme-link-startup: error code %d\n", ret);
@@ -5401,7 +5423,12 @@ static int ufshcd_link_startup(struct ufs_hba *hba)
 
 link_startup:
 	do {
-		ufshcd_vops_link_startup_notify(hba, PRE_CHANGE);
+		dev_info(hba->dev, "7.3dbg:ufs: link startup attempt=%d\n",
+			 DME_LINKSTARTUP_RETRIES - retries + 1);
+		ret = ufshcd_vops_link_startup_notify(hba, PRE_CHANGE);
+		dev_info(hba->dev, "7.3dbg:ufs: link startup pre-change ret=%d\n", ret);
+		if (ret)
+			goto out;
 
 		ret = ufshcd_dme_link_startup(hba);
 
@@ -5458,6 +5485,7 @@ link_startup:
 
 	/* Include any host controller configuration via UIC commands */
 	ret = ufshcd_vops_link_startup_notify(hba, POST_CHANGE);
+	dev_info(hba->dev, "7.3dbg:ufs: link startup post-change ret=%d\n", ret);
 	if (ret)
 		goto out;
 
@@ -10039,6 +10067,8 @@ static int ufshcd_hba_init(struct ufs_hba *hba)
 {
 	int err;
 
+	dev_info(hba->dev, "7.3dbg:ufs: hba init begin\n");
+
 	/*
 	 * Handle host controller power separately from the UFS device power
 	 * rails as it will help controlling the UFS host controller power
@@ -10047,40 +10077,62 @@ static int ufshcd_hba_init(struct ufs_hba *hba)
 	 * of the initialization here.
 	 */
 	err = ufshcd_init_hba_vreg(hba);
-	if (err)
+	if (err) {
+		dev_info(hba->dev, "7.3dbg:ufs: init hba vreg failed ret=%d\n", err);
 		goto out;
+	}
+	dev_info(hba->dev, "7.3dbg:ufs: hba vreg initialized\n");
 
 	err = ufshcd_setup_hba_vreg(hba, true);
-	if (err)
+	if (err) {
+		dev_info(hba->dev, "7.3dbg:ufs: enable hba vreg failed ret=%d\n", err);
 		goto out;
+	}
+	dev_info(hba->dev, "7.3dbg:ufs: hba vreg enabled\n");
 
 	err = ufshcd_init_clocks(hba);
-	if (err)
+	if (err) {
+		dev_info(hba->dev, "7.3dbg:ufs: init clocks failed ret=%d\n", err);
 		goto out_disable_hba_vreg;
+	}
+	dev_info(hba->dev, "7.3dbg:ufs: clocks initialized\n");
 
 	if (hba->dev_ref_clk_freq == REF_CLK_FREQ_INVAL)
 		hba->dev_ref_clk_freq = ufshcd_parse_ref_clk_property(hba);
 
 	err = ufshcd_setup_clocks(hba, true);
-	if (err)
+	if (err) {
+		dev_info(hba->dev, "7.3dbg:ufs: enable clocks failed ret=%d\n", err);
 		goto out_disable_hba_vreg;
+	}
+	dev_info(hba->dev, "7.3dbg:ufs: clocks enabled\n");
 
 	err = ufshcd_init_vreg(hba);
-	if (err)
+	if (err) {
+		dev_info(hba->dev, "7.3dbg:ufs: init device vreg failed ret=%d\n", err);
 		goto out_disable_clks;
+	}
+	dev_info(hba->dev, "7.3dbg:ufs: device vreg initialized\n");
 
 	err = ufshcd_setup_vreg(hba, true);
-	if (err)
+	if (err) {
+		dev_info(hba->dev, "7.3dbg:ufs: enable device vreg failed ret=%d\n", err);
 		goto out_disable_clks;
+	}
+	dev_info(hba->dev, "7.3dbg:ufs: device vreg enabled\n");
 
 	err = ufshcd_variant_hba_init(hba);
-	if (err)
+	if (err) {
+		dev_info(hba->dev, "7.3dbg:ufs: variant hba init failed ret=%d\n", err);
 		goto out_disable_vreg;
+	}
+	dev_info(hba->dev, "7.3dbg:ufs: variant hba init complete\n");
 
 	ufs_debugfs_hba_init(hba);
 	ufs_fault_inject_hba_init(hba);
 
 	hba->is_powered = true;
+	dev_info(hba->dev, "7.3dbg:ufs: hba init complete\n");
 	goto out;
 
 out_disable_vreg:
@@ -11217,6 +11269,9 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 	int err;
 	struct Scsi_Host *host = hba->host;
 	struct device *dev = hba->dev;
+	ktime_t init_start = ktime_get();
+
+	dev_info(dev, "7.3dbg:ufs: core init begin irq=%u\n", irq);
 
 	/*
 	 * dev_set_drvdata() must be called before any callbacks are registered
@@ -11268,13 +11323,19 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 	hba->vcc_off_delay_us = 2000;
 
 	err = ufshcd_hba_init(hba);
-	if (err)
+	if (err) {
+		dev_info(dev, "7.3dbg:ufs: hba init returned ret=%d\n", err);
 		goto out_error;
+	}
+	dev_info(dev, "7.3dbg:ufs: hba init returned success\n");
 
 	/* Read capabilities registers */
 	err = ufshcd_hba_capabilities(hba);
-	if (err)
+	if (err) {
+		dev_info(dev, "7.3dbg:ufs: capabilities failed ret=%d\n", err);
 		goto out_disable;
+	}
+	dev_info(dev, "7.3dbg:ufs: capabilities read\n");
 
 	/* Get UFS version supported by the controller */
 	hba->ufs_version = ufshcd_get_ufs_version(hba);
@@ -11285,6 +11346,7 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 	err = ufshcd_set_dma_mask(hba);
 	if (err) {
 		dev_err(hba->dev, "set dma mask failed\n");
+		dev_info(dev, "7.3dbg:ufs: dma mask failed ret=%d\n", err);
 		goto out_disable;
 	}
 
@@ -11292,8 +11354,10 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 	err = ufshcd_memory_alloc(hba);
 	if (err) {
 		dev_err(hba->dev, "Memory allocation failed\n");
+		dev_info(dev, "7.3dbg:ufs: host memory allocation failed ret=%d\n", err);
 		goto out_disable;
 	}
+	dev_info(dev, "7.3dbg:ufs: host memory allocated\n");
 
 	/* Configure LRB */
 	ufshcd_host_memory_configure(hba);
@@ -11369,9 +11433,11 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 	err = devm_request_irq(dev, irq, ufshcd_intr, IRQF_SHARED, UFSHCD, hba);
 	if (err) {
 		dev_err(hba->dev, "request irq failed\n");
+		dev_info(dev, "7.3dbg:ufs: request irq failed ret=%d\n", err);
 		goto out_release;
 	} else {
 		hba->is_irq_enabled = true;
+		dev_info(dev, "7.3dbg:ufs: irq registered\n");
 	}
 
 	/* Reset the attached device */
@@ -11385,8 +11451,10 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 		dev_err(hba->dev, "Host controller enable failed\n");
 		ufshcd_print_evt_hist(hba);
 		ufshcd_print_host_state(hba);
+		dev_info(dev, "7.3dbg:ufs: hba enable failed ret=%d\n", err);
 		goto out_release;
 	}
+	dev_info(dev, "7.3dbg:ufs: hba enabled\n");
 
 	INIT_DELAYED_WORK(&hba->rpm_dev_flush_recheck_work, ufshcd_rpm_dev_flush_recheck_work);
 	INIT_DELAYED_WORK(&hba->ufs_rtc_update_work, ufshcd_rtc_work);
@@ -11418,8 +11486,11 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 	hba->ufshcd_state = UFSHCD_STATE_RESET;
 
 	err = ufshcd_link_startup(hba);
-	if (err)
+	if (err) {
+		dev_info(dev, "7.3dbg:ufs: link startup failed ret=%d\n", err);
 		goto out_release;
+	}
+	dev_info(dev, "7.3dbg:ufs: link startup complete\n");
 
 	if (hba->mcq_enabled)
 		ufshcd_config_mcq(hba);
@@ -11435,19 +11506,29 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
 
 	/* Verify device initialization by sending NOP OUT UPIU */
 	err = ufshcd_verify_dev_init(hba);
-	if (err)
+	if (err) {
+		dev_info(dev, "7.3dbg:ufs: verify device init failed ret=%d\n", err);
 		goto out_release;
+	}
+	dev_info(dev, "7.3dbg:ufs: verify device init complete\n");
 
 	/* Initiate UFS initialization, and waiting until completion */
 	err = ufshcd_complete_dev_init(hba);
-	if (err)
+	if (err) {
+		dev_info(dev, "7.3dbg:ufs: complete device init failed ret=%d\n", err);
 		goto out_release;
+	}
+	dev_info(dev, "7.3dbg:ufs: complete device init complete\n");
 
 	err = ufshcd_device_params_init(hba);
-	if (err)
+	if (err) {
+		dev_info(dev, "7.3dbg:ufs: device params init failed ret=%d\n", err);
 		goto out_release;
+	}
+	dev_info(dev, "7.3dbg:ufs: device params init complete\n");
 
 	err = ufshcd_post_device_init(hba);
+	dev_info(dev, "7.3dbg:ufs: post device init ret=%d\n", err);
 
 initialized:
 	ufshcd_process_probe_result(hba, probe_start, err);
@@ -11463,6 +11544,8 @@ initialized:
 
 	device_enable_async_suspend(dev);
 	ufshcd_pm_qos_init(hba);
+	dev_info(dev, "7.3dbg:ufs: core init complete elapsed_us=%lld\n",
+		 ktime_to_us(ktime_sub(ktime_get(), init_start)));
 	return 0;
 
 out_release:
@@ -11471,6 +11554,8 @@ out_disable:
 	hba->is_irq_enabled = false;
 	ufshcd_hba_exit(hba);
 out_error:
+	dev_info(dev, "7.3dbg:ufs: core init exit ret=%d elapsed_us=%lld\n",
+		 err, ktime_to_us(ktime_sub(ktime_get(), init_start)));
 	return err > 0 ? -EIO : err;
 }
 EXPORT_SYMBOL_GPL(ufshcd_init);
