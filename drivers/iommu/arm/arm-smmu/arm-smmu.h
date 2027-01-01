@@ -22,6 +22,7 @@
 #include <linux/mutex.h>
 #include <linux/spinlock.h>
 #include <linux/types.h>
+#include <soc/qcom/secure_buffer.h>
 
 /* Configuration registers */
 #define ARM_SMMU_GR0_sCR0		0x0
@@ -553,6 +554,12 @@ void __exit qcom_smmu_module_exit(void);
 void arm_smmu_write_context_bank(struct arm_smmu_device *smmu, int idx);
 int arm_mmu500_reset(struct arm_smmu_device *smmu);
 int arm_smmu_enable_s1_translation(struct iommu_domain *domain);
+int arm_smmu_get_context_bank_nr(struct iommu_domain *domain);
+int arm_smmu_get_asid_nr(struct iommu_domain *domain);
+int arm_smmu_set_secure_vmid(struct iommu_domain *domain, enum vmid vmid);
+int arm_smmu_set_fault_model(struct iommu_domain *domain, int fault_model);
+int arm_smmu_skip_tlb_management(struct iommu_domain *domain, bool skip);
+int arm_smmu_get_mappings_configuration(struct iommu_domain *domain);
 
 struct arm_smmu_context_fault_info {
 	unsigned long iova;

@@ -39,6 +39,7 @@
 #define FSE_isError  ERR_isError
 #define HUF_isError  ERR_isError
 
+int ZSTD_isDeterministicBuild(void);
 
 /*-*************************************
 *  shared macros
