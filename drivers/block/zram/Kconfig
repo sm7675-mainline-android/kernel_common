@@ -29,8 +29,8 @@ config ZRAM_BACKEND_LZ4HC
 config ZRAM_BACKEND_ZSTD
 	bool "zstd compression support"
 	depends on ZRAM
-	select ZSTD_COMPRESS
-	select ZSTD_DECOMPRESS
+	help
+	  Use the zram-private upstream Zstd v1.6.0 block codec.
 
 config ZRAM_BACKEND_DEFLATE
 	bool "deflate compression support"

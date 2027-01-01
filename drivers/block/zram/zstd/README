@@ -1,0 +1,6 @@
+The zram backend carries a private copy of upstream Zstandard v1.6.0,
+imported from upstream commit f51e6be603b4. It is built only into zram and
+does not replace or configure the kernel-wide Zstandard implementation.
+
+The upstream implementation is dual licensed under BSD-3-Clause or GPL-2.0.
+Its source notices are retained in the vendored files.
