@@ -30,6 +30,7 @@
 
 #include <clocksource/arm_arch_timer.h>
 #include <soc/qcom/cmd-db.h>
+#include <soc/qcom/rpmh.h>
 #include <soc/qcom/tcs.h>
 #include <dt-bindings/soc/qcom,rpmh-rsc.h>
 
@@ -41,6 +42,12 @@
 
 #define RSC_DRV_ID			0
 #define MAX_RSC_DRVS			4
+#define RSC_HW_TCS_STRIDE		336
+#define RSC_HW_TCS_COMPLETE		0x494
+#define RSC_HW_CHANNEL_UPDATE		0x498
+#define RSC_HW_CHANNEL_BUSY		0x49c
+#define RSC_HW_CHANNEL_ENABLE		0x4a0
+#define RSC_HW_TIMEOUT_US		100
 
 #define MAJOR_VER_MASK			0xFF
 #define MAJOR_VER_SHIFT			16
@@ -197,7 +204,9 @@ static u32 rpmh_rsc_reg_offset_ver_3_0[] = {
 static inline void __iomem *
 tcs_reg_addr(const struct rsc_drv *drv, int reg, int tcs_id)
 {
-	return drv->tcs_base + drv->regs[RSC_DRV_TCS_OFFSET] * tcs_id + reg;
+	u32 stride = drv->hw_channel ? RSC_HW_TCS_STRIDE : drv->regs[RSC_DRV_TCS_OFFSET];
+
+	return drv->tcs_base + stride * tcs_id + reg;
 }
 
 static inline void __iomem *
@@ -229,10 +238,11 @@ static void write_tcs_reg(const struct rsc_drv *drv, int reg, int tcs_id,
 	writel_relaxed(data, tcs_reg_addr(drv, reg, tcs_id));
 }
 
-static void write_tcs_reg_sync(const struct rsc_drv *drv, int reg, int tcs_id,
-			       u32 data)
+static int write_tcs_reg_sync(const struct rsc_drv *drv, int reg, int tcs_id,
+			      u32 data)
 {
-	int i;
+	int retries = drv->hw_channel ? RSC_HW_TIMEOUT_US : USEC_PER_SEC;
+	u32 value;
 
 	writel(data, tcs_reg_addr(drv, reg, tcs_id));
 
@@ -240,13 +250,20 @@ static void write_tcs_reg_sync(const struct rsc_drv *drv, int reg, int tcs_id,
 	 * Wait until we read back the same value.  Use a counter rather than
 	 * ktime for timeout since this may be called after timekeeping stops.
 	 */
-	for (i = 0; i < USEC_PER_SEC; i++) {
-		if (readl(tcs_reg_addr(drv, reg, tcs_id)) == data)
-			return;
+	do {
+		value = readl(tcs_reg_addr(drv, reg, tcs_id));
+		if (value == data)
+			return 0;
 		udelay(1);
-	}
-	pr_err("%s: error writing %#x to %d:%#x\n", drv->name,
-	       data, tcs_id, reg);
+	} while (--retries);
+	pr_err_ratelimited("%s: error writing %#x to %d:%#x, read %#x channel=%u\n",
+			   drv->name, data, tcs_id, reg, value, drv->channel);
+	return -ETIMEDOUT;
+}
+
+static struct tcs_group *rpmh_tcs_group(struct rsc_drv *drv, int type)
+{
+	return drv->channel ? &drv->hw_tcs[type] : &drv->tcs[type];
 }
 
 /**
@@ -261,19 +278,29 @@ static void write_tcs_reg_sync(const struct rsc_drv *drv, int reg, int tcs_id,
  * function is called, since otherwise the device may immediately become
  * used again even before this function exits.
  */
-static void tcs_invalidate(struct rsc_drv *drv, int type)
+static int tcs_invalidate(struct rsc_drv *drv, int type)
 {
-	int m;
-	struct tcs_group *tcs = &drv->tcs[type];
+	struct tcs_group *tcs = rpmh_tcs_group(drv, type);
+	int index, ret;
 
 	/* Caller ensures nobody else is running so no lock */
 	if (bitmap_empty(tcs->slots, MAX_TCS_SLOTS))
-		return;
+		return 0;
 
-	for (m = tcs->offset; m < tcs->offset + tcs->num_tcs; m++)
-		write_tcs_reg_sync(drv, drv->regs[RSC_DRV_CMD_ENABLE], m, 0);
+	for (index = tcs->offset; index < tcs->offset + tcs->num_tcs; index++) {
+		ret = write_tcs_reg_sync(drv, drv->regs[RSC_DRV_CMD_ENABLE], index, 0);
+		if (ret)
+			return ret;
+		if (drv->hw_channel) {
+			ret = write_tcs_reg_sync(drv, drv->regs[RSC_DRV_CMD_WAIT_FOR_CMPL],
+						 index, 0);
+			if (ret)
+				return ret;
+		}
+	}
 
 	bitmap_zero(tcs->slots, MAX_TCS_SLOTS);
+	return 0;
 }
 
 /**
@@ -284,10 +311,13 @@ static void tcs_invalidate(struct rsc_drv *drv, int type)
  * function is called, since otherwise the device may immediately become
  * used again even before this function exits.
  */
-void rpmh_rsc_invalidate(struct rsc_drv *drv)
+int rpmh_rsc_invalidate(struct rsc_drv *drv)
 {
-	tcs_invalidate(drv, SLEEP_TCS);
-	tcs_invalidate(drv, WAKE_TCS);
+	int ret = tcs_invalidate(drv, SLEEP_TCS);
+
+	if (ret)
+		return ret;
+	return tcs_invalidate(drv, WAKE_TCS);
 }
 
 /**
@@ -308,6 +338,8 @@ static struct tcs_group *get_tcs_for_msg(struct rsc_drv *drv,
 
 	switch (msg->state) {
 	case RPMH_ACTIVE_ONLY_STATE:
+		if (drv->hw_channel)
+			return ERR_PTR(-EINVAL);
 		type = ACTIVE_TCS;
 		break;
 	case RPMH_WAKE_ONLY_STATE:
@@ -327,7 +359,7 @@ static struct tcs_group *get_tcs_for_msg(struct rsc_drv *drv,
 	 * transfers have finished before we use it (maybe by running from
 	 * the last CPU in PM code).
 	 */
-	tcs = &drv->tcs[type];
+	tcs = rpmh_tcs_group(drv, type);
 	if (msg->state == RPMH_ACTIVE_ONLY_STATE && !tcs->num_tcs)
 		tcs = &drv->tcs[WAKE_TCS];
 
@@ -503,6 +535,7 @@ static void __tcs_buffer_write(struct rsc_drv *drv, int tcs_id, int cmd_id,
 	u32 msgid;
 	u32 cmd_msgid = CMD_MSGID_LEN;
 	u32 cmd_enable = 0;
+	u32 cmd_wait = 0;
 	struct tcs_cmd *cmd;
 	int i, j;
 
@@ -514,6 +547,8 @@ static void __tcs_buffer_write(struct rsc_drv *drv, int tcs_id, int cmd_id,
 	for (i = 0, j = cmd_id; i < msg->num_cmds; i++, j++) {
 		cmd = &msg->cmds[i];
 		cmd_enable |= BIT(j);
+		if (cmd->wait)
+			cmd_wait |= BIT(j);
 		msgid = cmd_msgid;
 		/*
 		 * Additionally, if the cmd->wait is set, make the command
@@ -528,6 +563,10 @@ static void __tcs_buffer_write(struct rsc_drv *drv, int tcs_id, int cmd_id,
 		trace_rpmh_send_msg(drv, tcs_id, msg->state, j, msgid, cmd);
 	}
 
+	if (drv->hw_channel && cmd_wait) {
+		cmd_wait |= read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_WAIT_FOR_CMPL], tcs_id);
+		write_tcs_reg(drv, drv->regs[RSC_DRV_CMD_WAIT_FOR_CMPL], tcs_id, cmd_wait);
+	}
 	cmd_enable |= read_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], tcs_id);
 	write_tcs_reg(drv, drv->regs[RSC_DRV_CMD_ENABLE], tcs_id, cmd_enable);
 }
@@ -996,7 +1035,7 @@ static int rpmh_rsc_pd_callback(struct notifier_block *nfb,
 
 	for (i = 0; i < rsc->drv_count; i++) {
 		drv = rsc->drvs[i];
-		if (drv && !drv->hw_solver &&
+		if (drv && !drv->hw_solver && !drv->hw_channel &&
 		    (rpmh_rsc_ctrlr_is_busy(drv) ||
 			    rpmh_flush(&drv->client)))
 			return NOTIFY_BAD;
@@ -1097,17 +1136,15 @@ err_put_device:
 	return ret;
 }
 
-static int rpmh_probe_tcs_config(struct platform_device *pdev, struct rsc_drv *drv,
-				 struct device_node *drv_dn,
-				 struct device_node *config_dn)
+static int rpmh_probe_tcs_config(struct rsc_drv *drv, struct device_node *drv_dn,
+				 struct device_node *dn, struct tcs_group *groups)
 {
 	struct tcs_type_config {
 		u32 type;
 		u32 n;
 	} tcs_cfg[TCS_TYPE_NR] = { { 0 } };
-	struct device_node *dn = config_dn;
 	u32 config, max_tcs, ncpt, offset;
-	int i, ret, n, st = 0;
+	int i, ret, n, st = drv->num_tcs;
 	struct tcs_group *tcs;
 
 	ret = of_property_read_u32(drv_dn, "qcom,tcs-offset", &offset);
@@ -1123,10 +1160,23 @@ static int rpmh_probe_tcs_config(struct platform_device *pdev, struct rsc_drv *d
 
 	ncpt = config & (DRV_NCPT_MASK << DRV_NCPT_SHIFT);
 	ncpt = ncpt >> DRV_NCPT_SHIFT;
+	if (drv->hw_channel && (!ncpt || ncpt > MAX_CMDS_PER_TCS))
+		return -EINVAL;
 
 	n = of_property_count_u32_elems(dn, "qcom,tcs-config");
 	if (n < 2 * TCS_TYPE_NR)
 		return -EINVAL;
+	if (drv->hw_channel && n > 2 * TCS_TYPE_NR) {
+		u32 type, count;
+
+		if (n != 2 * (TCS_TYPE_NR + 1) ||
+		    of_property_read_u32_index(dn, "qcom,tcs-config", n - 2, &type) ||
+		    of_property_read_u32_index(dn, "qcom,tcs-config", n - 1, &count) ||
+		    type != TCS_TYPE_NR)
+			return -EINVAL;
+		if (count)
+			return -EOPNOTSUPP;
+	}
 
 	for (i = 0; i < TCS_TYPE_NR; i++) {
 		ret = of_property_read_u32_index(dn, "qcom,tcs-config",
@@ -1145,7 +1195,7 @@ static int rpmh_probe_tcs_config(struct platform_device *pdev, struct rsc_drv *d
 	}
 
 	for (i = 0; i < TCS_TYPE_NR; i++) {
-		tcs = &drv->tcs[tcs_cfg[i].type];
+		tcs = &groups[tcs_cfg[i].type];
 		if (tcs->drv)
 			return -EINVAL;
 		tcs->drv = drv;
@@ -1153,10 +1203,14 @@ static int rpmh_probe_tcs_config(struct platform_device *pdev, struct rsc_drv *d
 		tcs->num_tcs = tcs_cfg[i].n;
 		tcs->ncpt = ncpt;
 
+		if (drv->hw_channel && tcs->num_tcs &&
+		    tcs->type != WAKE_TCS && tcs->type != SLEEP_TCS)
+			return -EINVAL;
+
 		if (!tcs->num_tcs || tcs->type == CONTROL_TCS)
 			continue;
 
-		if (st + tcs->num_tcs > max_tcs ||
+		if (st - drv->num_tcs + tcs->num_tcs > max_tcs ||
 		    st + tcs->num_tcs >= BITS_PER_BYTE * sizeof(tcs->mask))
 			return -EINVAL;
 
@@ -1165,15 +1219,40 @@ static int rpmh_probe_tcs_config(struct platform_device *pdev, struct rsc_drv *d
 		st += tcs->num_tcs;
 	}
 
-	drv->num_tcs = st;
+	if (drv->hw_channel && (!groups[WAKE_TCS].num_tcs || !groups[SLEEP_TCS].num_tcs))
+		return -EINVAL;
 
+	drv->num_tcs = st;
 	return 0;
+}
+
+static int rpmh_rsc_init_tcs(struct platform_device *pdev, struct rsc_drv *drv,
+			     struct device_node *drv_dn)
+{
+	unsigned int count = 0;
+	int ret;
+
+	if (drv_dn == pdev->dev.of_node)
+		return rpmh_probe_tcs_config(drv, drv_dn, drv_dn, drv->tcs);
+
+	for_each_available_child_of_node_scoped(drv_dn, child) {
+		if (!of_node_name_eq(child, "channel"))
+			continue;
+		if (count >= 2)
+			return -EINVAL;
+		ret = rpmh_probe_tcs_config(drv, drv_dn, child,
+					    count ? drv->hw_tcs : drv->tcs);
+		if (ret || !drv->hw_channel)
+			return ret;
+		count++;
+	}
+
+	return count == 2 ? 0 : -EINVAL;
 }
 
 static int rpmh_rsc_init_drv(struct platform_device *pdev,
 			     struct device_node *rsc_dn,
 			     struct device_node *drv_dn,
-			     struct device_node *channel_dn,
 			     struct rsc_drv *drv, u32 id)
 {
 	char drv_id[10] = {0};
@@ -1208,15 +1287,29 @@ static int rpmh_rsc_init_drv(struct platform_device *pdev,
 	else
 		drv->regs = rpmh_rsc_reg_offset_ver_2_7;
 
-	ret = rpmh_probe_tcs_config(pdev, drv, drv_dn, channel_dn);
+	drv->hw_channel = of_property_present(rsc_dn, "qcom,hw-channel");
+	if (drv->hw_channel && (drv->ver.major < 3 || drv_dn == rsc_dn))
+		return -EINVAL;
+
+	ret = rpmh_rsc_init_tcs(pdev, drv, drv_dn);
 	if (ret)
 		return dev_err_probe(&pdev->dev, ret,
 				     "failed to parse DRV %u TCS configuration\n",
 				     drv->id);
 
 	spin_lock_init(&drv->lock);
+	spin_lock_init(&drv->client.cache_lock);
+	INIT_LIST_HEAD(&drv->client.cache);
+	INIT_LIST_HEAD(&drv->client.batch_cache);
 	init_waitqueue_head(&drv->tcs_wait);
 	bitmap_zero(drv->tcs_in_use, MAX_TCS_NR);
+
+	if (drv->hw_channel) {
+		writel_relaxed(0, drv->tcs_base + drv->regs[RSC_DRV_IRQ_ENABLE]);
+		dev_info(drv->dev, "%s: HW channels=2 TCS=%d stride=%u, client-managed PM\n",
+			 drv->name, drv->num_tcs, RSC_HW_TCS_STRIDE);
+		return 0;
+	}
 
 	irq = platform_get_irq(pdev, drv->id);
 	if (irq < 0)
@@ -1256,17 +1349,13 @@ static int rpmh_rsc_init_drv(struct platform_device *pdev,
 	writel_relaxed(drv->tcs[ACTIVE_TCS].mask,
 		       drv->tcs_base + drv->regs[RSC_DRV_IRQ_ENABLE]);
 
-	spin_lock_init(&drv->client.cache_lock);
-	INIT_LIST_HEAD(&drv->client.cache);
-	INIT_LIST_HEAD(&drv->client.batch_cache);
-
 	return 0;
 }
 
 static int rpmh_rsc_probe(struct platform_device *pdev)
 {
 	struct device_node *dn = pdev->dev.of_node;
-	struct device_node *drv_dn, *channel_dn, *child;
+	struct device_node *drv_dn;
 	struct rpmh_rsc_controller *rsc;
 	struct rsc_drv *drv;
 	u32 id, drv_count;
@@ -1298,7 +1387,7 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
 		if (!drv)
 			return -ENOMEM;
 
-		ret = rpmh_rsc_init_drv(pdev, dn, dn, dn, drv, id);
+		ret = rpmh_rsc_init_drv(pdev, dn, dn, drv, id);
 		if (ret)
 			return ret;
 
@@ -1325,29 +1414,13 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
 						     "invalid or duplicate DRV id\n");
 			}
 
-			channel_dn = NULL;
-			for_each_available_child_of_node(drv_dn, child) {
-				if (of_node_name_eq(child, "channel")) {
-					channel_dn = child;
-					break;
-				}
-			}
-			if (!channel_dn) {
-				of_node_put(drv_dn);
-				return dev_err_probe(&pdev->dev, -EINVAL,
-						     "DRV %u has no channel configuration\n",
-						     id);
-			}
-
 			drv = devm_kzalloc(&pdev->dev, sizeof(*drv), GFP_KERNEL);
 			if (!drv) {
-				of_node_put(channel_dn);
 				of_node_put(drv_dn);
 				return -ENOMEM;
 			}
 
-			ret = rpmh_rsc_init_drv(pdev, dn, drv_dn, channel_dn, drv, id);
-			of_node_put(channel_dn);
+			ret = rpmh_rsc_init_drv(pdev, dn, drv_dn, drv, id);
 			if (ret) {
 				of_node_put(drv_dn);
 				return ret;
@@ -1362,7 +1435,7 @@ static int rpmh_rsc_probe(struct platform_device *pdev)
 
 		for (i = 0; i < drv_count; i++) {
 			drv = rsc->drvs[i];
-			if (drv && !drv->hw_solver)
+			if (drv && !drv->hw_solver && !drv->hw_channel)
 				rsc->needs_pd_flush = true;
 		}
 
@@ -1456,6 +1529,113 @@ const struct device *rpmh_rsc_get_device(const char *name, u32 drv_id)
 	return dev;
 }
 EXPORT_SYMBOL_GPL(rpmh_rsc_get_device);
+
+enum rpmh_hw_op {
+	RPMH_HW_START,
+	RPMH_HW_UPDATE,
+	RPMH_HW_STOP,
+};
+
+static int rpmh_hw_switch(struct rsc_drv *drv, unsigned int channel)
+{
+	u32 status;
+	int ret;
+
+	writel(BIT(channel), drv->base + RSC_HW_CHANNEL_UPDATE);
+	ret = readl_poll_timeout_atomic(drv->base + RSC_HW_TCS_COMPLETE, status,
+					status & BIT(channel * 2), 1, RSC_HW_TIMEOUT_US);
+	if (ret) {
+		dev_err_ratelimited(drv->dev, "%s: channel %u wake timeout, status=%#x\n",
+				    drv->name, channel, status);
+		return ret;
+	}
+
+	writel(BIT(31), drv->base + RSC_HW_TCS_COMPLETE);
+	return 0;
+}
+
+static int rpmh_hw_get_channel(struct rsc_drv *drv)
+{
+	u32 busy, update;
+	int ret;
+
+	ret = readl_poll_timeout_atomic(drv->base + RSC_HW_CHANNEL_BUSY, busy,
+					(update = readl(drv->base + RSC_HW_CHANNEL_UPDATE),
+					 busy == update), 1, RSC_HW_TIMEOUT_US);
+	if (ret) {
+		dev_err_ratelimited(drv->dev, "%s: channel timeout, busy=%#x update=%#x\n",
+				    drv->name, busy, update);
+		return ret;
+	}
+	if (busy == BIT(0))
+		return 1;
+	if (busy == BIT(1))
+		return 0;
+	return -EBUSY;
+}
+
+static int rpmh_hw_update(const struct device *dev, enum rpmh_hw_op op)
+{
+	struct rsc_drv *drv;
+	unsigned long flags;
+	int channel, ret;
+	bool enabled;
+
+	if (IS_ERR_OR_NULL(dev))
+		return -EINVAL;
+	drv = dev_get_drvdata(dev);
+	if (!drv || !drv->hw_channel)
+		return -EINVAL;
+
+	spin_lock_irqsave(&drv->lock, flags);
+	enabled = readl(drv->base + RSC_HW_CHANNEL_ENABLE);
+	if (enabled == (op == RPMH_HW_START)) {
+		ret = -EINVAL;
+		goto unlock;
+	}
+
+	channel = op == RPMH_HW_START ? 0 : rpmh_hw_get_channel(drv);
+	if (channel < 0) {
+		ret = channel;
+		goto unlock;
+	}
+	drv->channel = channel;
+	ret = rpmh_flush(&drv->client);
+	if (ret)
+		goto unlock;
+
+	if (op == RPMH_HW_START)
+		writel(1, drv->base + RSC_HW_CHANNEL_ENABLE);
+	ret = rpmh_hw_switch(drv, channel);
+	if ((ret && op == RPMH_HW_START) || (!ret && op == RPMH_HW_STOP)) {
+		writel(0, drv->base + RSC_HW_CHANNEL_UPDATE);
+		writel(0, drv->base + RSC_HW_CHANNEL_ENABLE);
+	}
+unlock:
+	spin_unlock_irqrestore(&drv->lock, flags);
+	if (ret)
+		dev_err_ratelimited(dev, "RPMh HW channel op=%d enabled=%d failed: %d\n",
+				    op, enabled, ret);
+	return ret;
+}
+
+int rpmh_drv_start_legacy(const struct device *dev)
+{
+	return rpmh_hw_update(dev, RPMH_HW_START);
+}
+EXPORT_SYMBOL_GPL(rpmh_drv_start_legacy);
+
+int rpmh_drv_stop_legacy(const struct device *dev)
+{
+	return rpmh_hw_update(dev, RPMH_HW_STOP);
+}
+EXPORT_SYMBOL_GPL(rpmh_drv_stop_legacy);
+
+int rpmh_write_sleep_and_wake_no_child_legacy(const struct device *dev)
+{
+	return rpmh_hw_update(dev, RPMH_HW_UPDATE);
+}
+EXPORT_SYMBOL_GPL(rpmh_write_sleep_and_wake_no_child_legacy);
 
 static const struct of_device_id rpmh_drv_match[] = {
 	{ .compatible = "qcom,rpmh-rsc", },

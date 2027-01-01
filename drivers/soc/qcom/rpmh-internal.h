@@ -136,12 +136,15 @@ struct rsc_drv {
 	struct rsc_ver ver;
 	u32 *regs;
 	bool hw_solver;
+	bool hw_channel;
+	unsigned int channel;
+	struct tcs_group hw_tcs[TCS_TYPE_NR];
 };
 
 int rpmh_rsc_send_data(struct rsc_drv *drv, const struct tcs_request *msg);
 int rpmh_rsc_write_ctrl_data(struct rsc_drv *drv,
 			     const struct tcs_request *msg);
-void rpmh_rsc_invalidate(struct rsc_drv *drv);
+int rpmh_rsc_invalidate(struct rsc_drv *drv);
 void rpmh_rsc_write_next_wakeup(struct rsc_drv *drv);
 
 void rpmh_tx_done(const struct tcs_request *msg);

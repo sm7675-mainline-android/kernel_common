@@ -76,20 +76,6 @@ static struct rpmh_ctrlr *get_rpmh_ctrlr(const struct device *dev)
 	return &drv->client;
 }
 
-static struct rpmh_ctrlr *get_rpmh_ctrlr_no_child(const struct device *dev)
-{
-	struct rsc_drv *drv;
-
-	if (!dev)
-		return NULL;
-
-	drv = dev_get_drvdata(dev);
-	if (!drv)
-		return NULL;
-
-	return &drv->client;
-}
-
 void rpmh_tx_done(const struct tcs_request *msg)
 {
 	struct rpmh_request *rpm_msg = container_of(msg, struct rpmh_request,
@@ -193,6 +179,9 @@ static int __rpmh_write(const struct device *dev, enum rpmh_state state,
 		 state, rpm_msg->msg.num_cmds,
 		 rpm_msg->msg.num_cmds ? rpm_msg->msg.cmds[0].addr : 0,
 		 rpm_msg->msg.is_read);
+
+	if (state == RPMH_ACTIVE_ONLY_STATE && ctrlr_to_drv(ctrlr)->hw_channel)
+		return -EINVAL;
 
 	if (rpm_msg->msg.is_read)
 		goto send_data;
@@ -365,7 +354,7 @@ static int flush_batch(struct rpmh_ctrlr *ctrlr)
 			ret = rpmh_rsc_write_ctrl_data(ctrlr_to_drv(ctrlr),
 						       &rpm_msg->msg);
 			if (ret)
-				break;
+				return ret;
 		}
 	}
 
@@ -503,21 +492,18 @@ int rpmh_flush(struct rpmh_ctrlr *ctrlr)
 
 	lockdep_assert_irqs_disabled();
 
-	/*
-	 * Currently rpmh_flush() is only called when we think we're running
-	 * on the last processor.  If the lock is busy it means another
-	 * processor is up and it's better to abort than spin.
-	 */
 	if (!spin_trylock(&ctrlr->cache_lock))
 		return -EBUSY;
 
-	if (!ctrlr->dirty) {
+	if (!ctrlr->dirty && !ctrlr_to_drv(ctrlr)->hw_channel) {
 		pr_debug("Skipping flush, TCS has latest data.\n");
 		goto write_next_wakeup;
 	}
 
 	/* Invalidate the TCSes first to avoid stale data */
-	rpmh_rsc_invalidate(ctrlr_to_drv(ctrlr));
+	ret = rpmh_rsc_invalidate(ctrlr_to_drv(ctrlr));
+	if (ret)
+		goto exit;
 
 	/* First flush the cached batch requests */
 	ret = flush_batch(ctrlr);
@@ -576,41 +562,3 @@ const struct device *rpmh_get_device_legacy(const char *name, u32 drv_id)
 	return rpmh_rsc_get_device(name, drv_id);
 }
 EXPORT_SYMBOL_GPL(rpmh_get_device_legacy);
-
-int rpmh_drv_start_legacy(const struct device *dev)
-{
-	if (!get_rpmh_ctrlr_no_child(dev))
-		return -EINVAL;
-
-	dev_dbg(dev, "7.3dbg:rpmh: legacy DRV start\n");
-	return 0;
-}
-EXPORT_SYMBOL_GPL(rpmh_drv_start_legacy);
-
-int rpmh_drv_stop_legacy(const struct device *dev)
-{
-	if (!get_rpmh_ctrlr_no_child(dev))
-		return -EINVAL;
-
-	dev_dbg(dev, "7.3dbg:rpmh: legacy DRV stop\n");
-	return 0;
-}
-EXPORT_SYMBOL_GPL(rpmh_drv_stop_legacy);
-
-int rpmh_write_sleep_and_wake_no_child_legacy(const struct device *dev)
-{
-	struct rpmh_ctrlr *ctrlr = get_rpmh_ctrlr_no_child(dev);
-	unsigned long flags;
-	int ret;
-
-	if (!ctrlr)
-		return -EINVAL;
-
-	local_irq_save(flags);
-	ret = rpmh_flush(ctrlr);
-	local_irq_restore(flags);
-	dev_dbg(dev, "7.3dbg:rpmh: legacy sleep/wake flush ret=%d\n", ret);
-
-	return ret;
-}
-EXPORT_SYMBOL_GPL(rpmh_write_sleep_and_wake_no_child_legacy);
