@@ -1326,6 +1326,21 @@ static void ucsi_unregister_partner(struct ucsi_connector *con)
 	con->partner = NULL;
 }
 
+static bool ucsi_partner_supports_usb(struct ucsi_connector *con)
+{
+	if (!UCSI_CONSTAT(con, CONNECTED))
+		return false;
+	if (UCSI_CONSTAT(con, PARTNER_FLAG_USB))
+		return true;
+	if (!(con->ucsi->quirks & UCSI_USB4_IMPLIES_USB))
+		return false;
+
+	return (con->ucsi->version >= UCSI_VERSION_2_0 &&
+		UCSI_CONSTAT(con, PARTNER_FLAG_USB4_GEN3)) ||
+	       (con->ucsi->version >= UCSI_VERSION_3_0 &&
+		UCSI_CONSTAT(con, PARTNER_FLAG_USB4_GEN4));
+}
+
 static void ucsi_partner_change(struct ucsi_connector *con)
 {
 	enum usb_role u_role = USB_ROLE_NONE;
@@ -1367,10 +1382,7 @@ static void ucsi_partner_change(struct ucsi_connector *con)
 			typec_partner_set_usb_mode(con->partner, USB_MODE_USB4);
 	}
 
-	if ((!UCSI_CONSTAT(con, PARTNER_FLAG_USB)) &&
-	    ((con->ucsi->quirks & UCSI_USB4_IMPLIES_USB) &&
-	     (!(UCSI_CONSTAT(con, PARTNER_FLAG_USB4_GEN3) ||
-		UCSI_CONSTAT(con, PARTNER_FLAG_USB4_GEN4)))))
+	if (!ucsi_partner_supports_usb(con))
 		u_role = USB_ROLE_NONE;
 
 	ret = usb_role_switch_set_role(con->usb_role_sw, u_role);
@@ -1963,7 +1975,7 @@ static int ucsi_register_port(struct ucsi *ucsi, struct ucsi_connector *con)
 	}
 
 	/* Only notify USB controller if partner supports USB data */
-	if (!(UCSI_CONSTAT(con, PARTNER_FLAG_USB)))
+	if (!ucsi_partner_supports_usb(con))
 		u_role = USB_ROLE_NONE;
 
 	ret = usb_role_switch_set_role(con->usb_role_sw, u_role);
